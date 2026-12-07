@@ -35,7 +35,7 @@ def require_call_order(refs,expected,code):
 def verify_owner_activation(view,methods):
     prefix='Lcom/dsh/android/engine/'
     handoff=prefix+'OriginalMainOwnerHandoff;'
-    session=prefix+'OriginalMainTestSession;'
+    session=prefix+'OriginalMainSession;'
     startup=prefix+'OriginalMainStartup;'
     activity=prefix+'OriginalMainProbeActivity;'
     transport=prefix+'HttpProcessTransport;'
@@ -99,10 +99,24 @@ def verify_owner_activation(view,methods):
           reference(source,'streamEngine','V',output_stream))
     calls(launch,'prepare',reference(source,'open',source,context),
           reference(source,'clientPlugin',plugin,kind),reference(source,'clientPlugin',plugin,kind))
-    calls(source,'open',reference('Landroid/content/pm/PackageManager;','getPackageInfo',
-          'Landroid/content/pm/PackageInfo;',string,'I'),
-          reference('Landroid/content/pm/SigningInfo;','getApkContentsSigners','[Landroid/content/pm/Signature;'),
+    package_info='Landroid/content/pm/PackageInfo;'
+    package_manager='Landroid/content/pm/PackageManager;'
+    component='Landroid/content/ComponentName;'
+    calls(source,'open',reference(source,'installedBase',package_info,context),
           reference(zip_file,'<init>','V','Ljava/io/File;'))
+    calls(source,'installedBase',reference(package_manager,'getPackageInfo',package_info,string,'I'),
+          reference('Landroid/content/pm/SigningInfo;','getApkContentsSigners','[Landroid/content/pm/Signature;'))
+    calls(session,'verifyHost',reference('Landroid/app/Application;','getProcessName',string),
+          reference('Landroid/os/UserManager;','isUserUnlocked','Z'),
+          reference(source,'installedBase',package_info,context),
+          reference(package_manager,'getServiceInfo','Landroid/content/pm/ServiceInfo;',component,'I'))
+    pipes='Lcom/dsh/android/p68/P68AndroidBinderIntake$HostPipes;'
+    calls(session,'awaitChild',reference(launch,'claimFor','V',context))
+    calls(launch,'claimFor',reference(plan,'requireSame','V',builder))
+    calls(launch,'requireClaim',reference(plan,'requireSame','V',builder))
+    calls(session,'startIfClaimed',reference(launch,'requireClaim','V',context),
+          reference(pipes,'create',pipes),
+          reference('Landroid/os/Messenger;','send','V','Landroid/os/Message;'))
     calls(source,'streamEngine',
           reference(zip_file,'getEntry',zip_entry,string),
           reference(zip_file,'getInputStream',input_stream,zip_entry),
@@ -138,7 +152,7 @@ def main():
                 'Lcom/dsh/android/engine/DurableSessionSnapshot;',
                 'Lcom/dsh/android/engine/SessionSnapshotCodec;']
         if main:needed+=['Lcom/dsh/android/engine/OriginalMainProbeActivity;',
-                         'Lcom/dsh/android/engine/OriginalMainTestSession;',
+                         'Lcom/dsh/android/engine/OriginalMainSession;',
                          'Lcom/dsh/android/engine/OriginalMainIsolatedService;',
                          'Lcom/dsh/android/engine/OriginalMainHttpChecks;',
                          'Lcom/dsh/android/engine/OriginalMainStartup;']

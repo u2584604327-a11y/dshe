@@ -1,5 +1,9 @@
 package com.dsh.android.engine;
+import android.app.Application;
 import android.content.*;import android.os.*;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.system.ErrnoException;
 import android.system.OsConstants;
 import com.dsh.android.p48.P48FixedIsolatedChild;
@@ -9,23 +13,22 @@ import com.dsh.android.p68.P184ChildStartReceipt;
 import com.dsh.p37.P37RemoteProcess;
 import java.io.*;import java.security.*;import java.util.*;import java.util.concurrent.*;import java.util.concurrent.atomic.*;import java.util.function.LongConsumer;
 
-/** One authenticated, separately named Android isolated instance, TEST ONLY.
- * No argv/path/owner supplied by an Intent or Binder payload; no production
- * P47 registration. The physical main test can reuse the exact runtime wire.
- */
-final class OriginalMainTestSession implements AutoCloseable {
+/** One app-owned isolated binding. A connection alone never grants a Node launch. */
+final class OriginalMainSession implements AutoCloseable {
   enum LaunchPhase { RESERVATION, RESOURCE_TRANSFER, LOOPBACK_TRANSPORT }
   static final class ResourceFailure extends IOException {
     private ResourceFailure(String code){super(code);}
   }
-  private final Context context;private final LongConsumer progress;private final Handler main=new Handler(Looper.getMainLooper());
+  private final Context context;private final ComponentName component;
+  private final LongConsumer progress;private final Handler main=new Handler(Looper.getMainLooper());
   private final AtomicBoolean closed=new AtomicBoolean();
   private final AtomicBoolean bindRequested=new AtomicBoolean(),childClaimed=new AtomicBoolean();
   private final CompletableFuture<P37RemoteProcess> started=new CompletableFuture<>();
   private final CompletableFuture<Void> httpAcknowledged=new CompletableFuture<>();
   private final CountDownLatch terminalObserved=new CountDownLatch(1);
   final String session;final long epoch=SystemClock.elapsedRealtimeNanos();
-  private long requestSequence=1,pendingHttpSequence;private boolean bound,linked,handedOut;
+  private long requestSequence=1,pendingHttpSequence;
+  private boolean bound,linked,handedOut,startTransferred;
   private volatile Messenger worker;
   private volatile P68AndroidBinderIntake.HostPipes pipes;
   private P68AndroidBinderIntake intake;
@@ -78,34 +81,54 @@ final class OriginalMainTestSession implements AutoCloseable {
   private final ServiceConnection connection=new ServiceConnection(){
     @Override public void onServiceConnected(ComponentName name,IBinder binder){
       if(closed.get())return;
-      if(!context.getPackageName().equals(name.getPackageName())||!OriginalMainIsolatedService.class.getName().equals(name.getClassName())){reject("SERVICE_COMPONENT");return;}
+      if(!component.equals(name)||worker!=null){reject("SERVICE_COMPONENT");return;}
       worker=new Messenger(binder);
       try{
-        binder.linkToDeath(died,0);linked=true;pipes=P68AndroidBinderIntake.HostPipes.create();
-        intake=new P68AndroidBinderIntake(session,new P37RemoteProcess.RemoteControl(){
-          public void requestGracefulStop(){control(P48FixedIsolatedChild.STOP);}
-          public void requestForceStop(){control(P48FixedIsolatedChild.KILL);}
-        },pipes,epoch);
-        Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",1);
-        data.putLong("issued_ms",SystemClock.elapsedRealtime());data.putBundle("process_pipes",pipes.workerBundle());
-        Message request=Message.obtain(null,P48FixedIsolatedChild.START);request.setData(data);request.replyTo=inbox;
-        synchronized(OriginalMainTestSession.this){
-          if(!closed.get())worker.send(request);
-        }
-      }catch(IOException|RemoteException|RuntimeException bad){reject("START_TRANSFER");}
-      finally{if(pipes!=null){if(!pipes.closeWorkerCopies())reject("PIPE_OWNERSHIP");if(closed.get())pipes.close();}}
+        binder.linkToDeath(died,0);linked=true;
+        startIfClaimed();
+      }catch(RemoteException|RuntimeException bad){reject("SERVICE_LINK");}
     }
     @Override public void onServiceDisconnected(ComponentName name){reject("SERVICE_DISCONNECTED");}
     @Override public void onBindingDied(ComponentName name){reject("BINDING_DIED");}
     @Override public void onNullBinding(ComponentName name){reject("NULL_BINDING");}
   };
-  OriginalMainTestSession(Context host,LongConsumer progress){
-    if(host==null||Build.VERSION.SDK_INT<35||android.os.Process.isIsolated()||
-       !"com.dsh.p51.networkprobe".equals(host.getPackageName())||
-       host.checkSelfPermission("android.permission.INTERNET")!=android.content.pm.PackageManager.PERMISSION_GRANTED)
-      throw new SecurityException("MAIN_TEST_CONTEXT_REQUIRED");
-    context=host.getApplicationContext();this.progress=progress;byte[] random=new byte[32];new SecureRandom().nextBytes(random);
+  OriginalMainSession(Context host,LongConsumer progress)throws IOException{
+    context=verifyHost(host);
+    component=new ComponentName(context,OriginalMainIsolatedService.class);
+    this.progress=progress;byte[] random=new byte[32];new SecureRandom().nextBytes(random);
     StringBuilder id=new StringBuilder();for(byte b:random)id.append(String.format(Locale.ROOT,"%02x",b&255));session=id.toString();Arrays.fill(random,(byte)0);
+  }
+  private static Context verifyHost(Context host)throws IOException{
+    if(host==null||Build.VERSION.SDK_INT<35||android.os.Process.isIsolated())
+      throw new IOException("MAIN_OWNER_APP_REQUIRED");
+    Context app=host.getApplicationContext();
+    if(!(app instanceof Application)||app.isDeviceProtectedStorage()
+        ||!app.getPackageName().equals(Application.getProcessName())
+        ||app.checkSelfPermission(android.Manifest.permission.INTERNET)!=PackageManager.PERMISSION_GRANTED)
+      throw new IOException("MAIN_OWNER_APP_REQUIRED");
+    UserManager users=app.getSystemService(UserManager.class);
+    if(users==null||!users.isUserUnlocked())throw new IOException("MAIN_OWNER_USER_LOCKED");
+    PackageInfo installed=OriginalRuntimeSource.installedBase(app);
+    String packageName=app.getPackageName();
+    if(OriginalRuntimeSource.ORIGINAL_PACKAGE.equals(packageName)
+        &&(!"com.dsh.android.DshApplication".equals(app.getClass().getName())
+            ||installed.getLongVersionCode()!=139))
+      throw new IOException("MAIN_OWNER_ORIGINAL_VERSION");
+    try{
+      ComponentName target=new ComponentName(app,OriginalMainIsolatedService.class);
+      ServiceInfo service=app.getPackageManager().getServiceInfo(target,0);
+      int disallowed=ServiceInfo.FLAG_EXTERNAL_SERVICE|ServiceInfo.FLAG_ALLOW_SHARED_ISOLATED_PROCESS;
+      if(service==null||!service.enabled||service.exported||service.directBootAware
+          ||(service.flags&ServiceInfo.FLAG_ISOLATED_PROCESS)==0||(service.flags&disallowed)!=0
+          ||!packageName.equals(service.packageName)||!target.getClassName().equals(service.name)
+          ||!(packageName+":main_isolated").equals(service.processName)
+          ||service.applicationInfo==null||service.applicationInfo.uid!=installed.applicationInfo.uid
+          ||!installed.applicationInfo.sourceDir.equals(service.applicationInfo.sourceDir))
+        throw new IOException("MAIN_OWNER_PRIVATE_ISOLATED_COMPONENT");
+    }catch(PackageManager.NameNotFoundException missing){
+      throw new IOException("MAIN_OWNER_PRIVATE_ISOLATED_COMPONENT");
+    }
+    return app;
   }
   void bind(){
     if(!bindRequested.compareAndSet(false,true))throw new IllegalStateException("MAIN_BIND_ALREADY_REQUESTED");
@@ -114,15 +137,39 @@ final class OriginalMainTestSession implements AutoCloseable {
       try{
         // A new instance name forces a distinct lease/isolated process for each
         // generation; old Binder callbacks remain bound to this exact object.
-        bound=context.bindIsolatedService(new Intent(context,OriginalMainIsolatedService.class),Context.BIND_AUTO_CREATE,
+        bound=context.bindIsolatedService(new Intent().setComponent(component),Context.BIND_AUTO_CREATE,
             "main_"+session,task->main.post(task),connection);
         if(!bound)reject("BIND_REJECTED");
       }catch(RuntimeException denied){reject("BIND_EXCEPTION");}
     });
   }
-  P37RemoteProcess awaitChild()throws Exception{
+  private synchronized void startIfClaimed(){
+    if(closed.get()||!linked||startTransferred||launchOwner==null)return;
+    startTransferred=true;
+    try{
+      launchOwner.requireClaim(context);
+      pipes=P68AndroidBinderIntake.HostPipes.create();
+      intake=new P68AndroidBinderIntake(session,new P37RemoteProcess.RemoteControl(){
+        public void requestGracefulStop(){control(P48FixedIsolatedChild.STOP);}
+        public void requestForceStop(){control(P48FixedIsolatedChild.KILL);}
+      },pipes,epoch);
+      Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",1);
+      data.putLong("issued_ms",SystemClock.elapsedRealtime());data.putBundle("process_pipes",pipes.workerBundle());
+      Message request=Message.obtain(null,P48FixedIsolatedChild.START);request.setData(data);request.replyTo=inbox;
+      worker.send(request);
+    }catch(IOException|RemoteException|RuntimeException bad){reject("START_TRANSFER");}
+    finally{if(pipes!=null){if(!pipes.closeWorkerCopies())reject("PIPE_OWNERSHIP");if(closed.get())pipes.close();}}
+  }
+  P37RemoteProcess awaitChild(OriginalAndroidWebLaunch owner)throws Exception{
     if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("MAIN_TEST_BACKGROUND_REQUIRED");
-    if(!bindRequested.get()||!childClaimed.compareAndSet(false,true))throw new IOException("MAIN_CHILD_CLAIM_DENIED");
+    synchronized(this){
+      if(!bindRequested.get()||closed.get()||owner==null
+          ||!childClaimed.compareAndSet(false,true))
+        throw new IOException("MAIN_CHILD_CLAIM_DENIED");
+      owner.claimFor(context);
+      launchOwner=owner;
+      main.post(this::startIfClaimed);
+    }
     try{
       P37RemoteProcess child=started.get(15,TimeUnit.SECONDS);
       if(closed.get())throw new IOException("MAIN_TEST_SESSION_CLOSED");
@@ -230,8 +277,7 @@ final class OriginalMainTestSession implements AutoCloseable {
     return !closed.get()&&launchOwner==owner&&launchTransport==transport&&ownsChild(process);
   }
   synchronized boolean reserveHandoff(OriginalAndroidWebLaunch owner,P37RemoteProcess exact){
-    if(closed.get()||handoffOffered||!ownsChild(exact))return false;
-    launchOwner=owner;
+    if(closed.get()||handoffOffered||!ownsChild(exact)||launchOwner!=owner)return false;
     handoffOffered=true;
     return true;
   }
@@ -266,7 +312,8 @@ final class OriginalMainTestSession implements AutoCloseable {
     try{sendControl(kind);}catch(RemoteException ignored){}
   }
   synchronized void sendRejectedStopControlsForTest()throws IOException{
-    if(closed.get()||worker==null||requestSequence!=1||!ownsChild(process))
+    if(!OriginalRuntimeSource.TEST_PACKAGE.equals(context.getPackageName())
+        ||closed.get()||worker==null||requestSequence!=1||!ownsChild(process))
       throw new IOException("MAIN_TEST_NEGATIVE_CONTROLS_UNAVAILABLE");
     String wrongSession=(session.charAt(0)=='0'?"1":"0")+session.substring(1);
     try{

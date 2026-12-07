@@ -38,6 +38,7 @@ if test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 1; then
     source_roots="$(printf '%s\n' host_candidate/*/src host_candidate/*/android | paste -sd:)"
     javac --release 8 -cp "$sdk/platforms/android-35/android.jar" -sourcepath "$source_roots" \
         -d "$stage/classes" \
+        host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainOwnerHandoff.java \
         host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainIsolatedService.java
     jar cf "$stage/worker.jar" -C "$stage/classes" .
     "$tools/d8" --min-api 26 --lib "$sdk/platforms/android-35/android.jar" \

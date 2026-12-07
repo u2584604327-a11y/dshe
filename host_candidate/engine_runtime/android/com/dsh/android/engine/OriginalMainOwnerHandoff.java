@@ -33,7 +33,7 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
         final String earlyChildFailure, observedChildExit, workerStdinTermination;
         final long resourceWireBytes;
 
-        private ActivationFailure(String code, OriginalMainTestSession session) {
+        private ActivationFailure(String code, OriginalMainSession session) {
             super(code);
             workerFailure = session.failure();
             childState = session.childState();
@@ -46,7 +46,7 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
     }
 
     private final OriginalAndroidWebLaunch owner;
-    private final OriginalMainTestSession session;
+    private final OriginalMainSession session;
     private final P37RemoteProcess child;
     private final DurableSessionSnapshot store;
     private final long issuedAt = System.nanoTime();
@@ -56,7 +56,7 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
     private VerifiedLaunch verified;
     private ActivationFailure activationFailure;
 
-    private OriginalMainOwnerHandoff(OriginalAndroidWebLaunch owner, OriginalMainTestSession session,
+    private OriginalMainOwnerHandoff(OriginalAndroidWebLaunch owner, OriginalMainSession session,
             P37RemoteProcess child, DurableSessionSnapshot store) {
         this.owner = owner;
         this.session = session;
@@ -64,7 +64,7 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
         this.store = store;
     }
 
-    static OriginalMainOwnerHandoff offer(OriginalAndroidWebLaunch owner, OriginalMainTestSession session,
+    static OriginalMainOwnerHandoff offer(OriginalAndroidWebLaunch owner, OriginalMainSession session,
             P37RemoteProcess child, DurableSessionSnapshot store) throws IOException {
         if (store == null) throw new IOException("MAIN_OWNER_STORE_REQUIRED");
         owner.plan.requireSame(owner.original);
@@ -152,7 +152,7 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
             throw failActivation("MAIN_OWNER_START_INTERRUPTED");
         } catch (OriginalMainStartup.Denied denied) {
             throw failActivation(denied.getMessage());
-        } catch (OriginalMainTestSession.ResourceFailure denied) {
+        } catch (OriginalMainSession.ResourceFailure denied) {
             throw failActivation(denied.getMessage());
         } catch (IOException | RuntimeException | LinkageError failure) {
             if ("CLAIM".equals(stage) && failure instanceof IOException) {

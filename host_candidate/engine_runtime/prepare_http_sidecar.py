@@ -62,7 +62,7 @@ def patches(sources):
         'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalRuntimeSource.java',
         'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalAndroidWebLaunch.java',
         'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainOwnerHandoff.java',
-        'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainTestSession.java',
+        'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainSession.java',
         'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainIsolatedService.java',
         'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainProbeActivity.java',
         'host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalHttpIsolatedService.java',

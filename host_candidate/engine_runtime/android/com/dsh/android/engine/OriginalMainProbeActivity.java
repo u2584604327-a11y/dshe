@@ -17,7 +17,7 @@ public final class OriginalMainProbeActivity extends Activity {
   private String earlyChildFailure="NONE",observedChildExit="UNREPORTED",workerStdinTermination="UNREPORTED";
   private long failedResourceWireBytes;
   private final StringBuilder status=new StringBuilder();private TextView text;
-  private volatile OriginalMainTestSession session;private volatile HttpProcessTransport transport;
+  private volatile OriginalMainSession session;private volatile HttpProcessTransport transport;
   @Override public void onCreate(Bundle saved){
     super.onCreate(saved);text=new TextView(this);text.setTextSize(13);text.setPadding(16,16,16,16);
     text.setOnLongClickListener(view->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Original main test status",status.toString()));return true;});
@@ -48,11 +48,11 @@ public final class OriginalMainProbeActivity extends Activity {
         try(OriginalAndroidWebLaunch launch=OriginalAndroidWebLaunch.prepare(this,portOption)){
           if(generation==0)expectUnarmedCoroutineDenied(launch);
           if(closed.get())return;setStage(generation==0?"FIRST_BIND":"RESTART_BIND");
-          OriginalMainTestSession bound=new OriginalMainTestSession(this,
+          OriginalMainSession bound=new OriginalMainSession(this,
               sent->post("ORIGINAL_MAIN_RESOURCE_WIRE_BYTES_SENT="+sent));session=bound;bound.bind();
           try{
-            P37RemoteProcess raw=bound.awaitChild();post("ORIGINAL_MAIN_AUTHENTICATED_ISOLATED_CHILD=PASS generation="+generation);
-            try{bound.awaitChild();throw new IllegalStateException("MAIN_CHILD_REPLAY_ACCEPTED");}
+            P37RemoteProcess raw=bound.awaitChild(launch);post("ORIGINAL_MAIN_AUTHENTICATED_ISOLATED_CHILD=PASS generation="+generation);
+            try{bound.awaitChild(launch);throw new IllegalStateException("MAIN_CHILD_REPLAY_ACCEPTED");}
             catch(IOException denied){require("MAIN_CHILD_CLAIM_DENIED".equals(denied.getMessage()),"MAIN_CHILD_REPLAY_RESULT");}
             post("ORIGINAL_MAIN_CHILD_HANDOFF_REPLAY=DENY generation="+generation);
             if(generation==0)bound.sendRejectedStopControlsForTest();
@@ -276,6 +276,6 @@ public final class OriginalMainProbeActivity extends Activity {
   private static String randomId(){byte[] random=new byte[32];new SecureRandom().nextBytes(random);String id=hex(random);Arrays.fill(random,(byte)0);return id;}
   private void report(String line){if(!closed.get()){status.append(line).append('\n');text.setText(status.toString());}}
   private void deny(String fixed){if(closed.get())return;report("ORIGINAL_MAIN_TEST=DENY_"+fixed);report("FORMAL_V139=BLOCKED");close();}
-  private void close(){if(!closed.compareAndSet(false,true))return;Thread cleanup=new Thread(()->{try{HttpProcessTransport active=transport;if(active!=null)active.close();}finally{OriginalMainTestSession active=session;if(active!=null)active.close();}},"original-main-owner-revoke");cleanup.setDaemon(true);cleanup.start();}
+  private void close(){if(!closed.compareAndSet(false,true))return;Thread cleanup=new Thread(()->{try{HttpProcessTransport active=transport;if(active!=null)active.close();}finally{OriginalMainSession active=session;if(active!=null)active.close();}},"original-main-owner-revoke");cleanup.setDaemon(true);cleanup.start();}
   @Override public void onDestroy(){close();super.onDestroy();}
 }

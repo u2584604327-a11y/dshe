@@ -18,8 +18,8 @@ import java.util.zip.ZipFile;
 
 /** Base-APK source for the fixed, independently sealed runtime assets. */
 final class OriginalRuntimeSource implements AutoCloseable {
-    private static final String ORIGINAL_PACKAGE = "com.dsh.android";
-    private static final String TEST_PACKAGE = "com.dsh.p51.networkprobe";
+    static final String ORIGINAL_PACKAGE = "com.dsh.android";
+    static final String TEST_PACKAGE = "com.dsh.p51.networkprobe";
     private static final String ORIGINAL_CERTIFICATE =
             "90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8";
     private static final long MODULE_ARCHIVE_BYTES = 57_724_933L;
@@ -31,6 +31,15 @@ final class OriginalRuntimeSource implements AutoCloseable {
     }
 
     static OriginalRuntimeSource open(Context context) throws IOException {
+        File baseApk = new File(installedBase(context).applicationInfo.sourceDir);
+        try {
+            return new OriginalRuntimeSource(new ZipFile(baseApk));
+        } catch (IOException unreadable) {
+            throw denied("MAIN_OWNER_RESOURCE_APK_OPEN");
+        }
+    }
+
+    static PackageInfo installedBase(Context context) throws IOException {
         if (context == null || Process.isIsolated()) throw denied("MAIN_OWNER_RESOURCE_HOST");
         Context app = context.getApplicationContext();
         if (app == null) throw denied("MAIN_OWNER_RESOURCE_HOST");
@@ -68,13 +77,8 @@ final class OriginalRuntimeSource implements AutoCloseable {
                 throw denied("MAIN_OWNER_RESOURCE_SIGNER");
             }
         }
-        File baseApk = new File(live.sourceDir);
-        if (!baseApk.isAbsolute()) throw denied("MAIN_OWNER_RESOURCE_HOST");
-        try {
-            return new OriginalRuntimeSource(new ZipFile(baseApk));
-        } catch (IOException unreadable) {
-            throw denied("MAIN_OWNER_RESOURCE_APK_OPEN");
-        }
+        if (!new File(live.sourceDir).isAbsolute()) throw denied("MAIN_OWNER_RESOURCE_HOST");
+        return installed;
     }
 
     void streamEngine(OutputStream childInput) throws IOException {

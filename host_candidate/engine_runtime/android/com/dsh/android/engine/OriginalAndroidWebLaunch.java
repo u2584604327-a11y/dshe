@@ -20,12 +20,17 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
     final Object engine;
     final ProcessBuilder original;
     final OriginalWebLaunch plan;
+    private final Context application;
     private final Path root;
+    private boolean claimed;
+    private boolean closed;
 
-    private OriginalAndroidWebLaunch(Object engine, ProcessBuilder original, OriginalWebLaunch plan, Path root) {
+    private OriginalAndroidWebLaunch(Object engine, ProcessBuilder original, OriginalWebLaunch plan,
+            Context application, Path root) {
         this.engine = engine;
         this.original = original;
         this.plan = plan;
+        this.application = application;
         this.root = root;
     }
 
@@ -33,6 +38,8 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         if (!"com.dsh.p51.networkprobe".equals(host.getPackageName()) || android.os.Process.isIsolated()) {
             throw new SecurityException("MAIN_LAUNCH_TEST_OWNER_REQUIRED");
         }
+        Context application = host.getApplicationContext();
+        if (application == null) throw new SecurityException("MAIN_LAUNCH_TEST_OWNER_REQUIRED");
         Path root = Files.createTempDirectory(host.getCacheDir().toPath(), "original-launch-");
         Path home = root.resolve("home"), dshHome = home.resolve(".dsh");
         Path patch = dshHome.resolve(OriginalWebLaunch.WORKSPACE_PATCH);
@@ -74,14 +81,32 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             OriginalWebLaunch plan = OriginalWebLaunch.capture(original, node, entry, workspace.toFile(),
                     patch.toFile(), workspacePatchBytes, mobilePatch.toFile(), mobilePatchBytes, mobile,
                     browserPatch.toFile(), browserPatchBytes, browser);
-            return new OriginalAndroidWebLaunch(engine, original, plan, root);
+            return new OriginalAndroidWebLaunch(engine, original, plan, application, root);
         } catch (Exception | LinkageError failure) {
             try { removeLayout(root); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
     }
 
+    synchronized void claimFor(Context application) throws IOException {
+        if (claimed || closed || this.application != application) {
+            throw new IOException("MAIN_CHILD_CLAIM_DENIED");
+        }
+        plan.requireSame(original);
+        claimed = true;
+    }
+
+    synchronized void requireClaim(Context application) throws IOException {
+        if (!claimed || closed || this.application != application) {
+            throw new IOException("MAIN_CHILD_CLAIM_DENIED");
+        }
+        plan.requireSame(original);
+    }
+
     @Override public void close() throws IOException {
+        synchronized (this) {
+            closed = true;
+        }
         removeLayout(root);
     }
 
