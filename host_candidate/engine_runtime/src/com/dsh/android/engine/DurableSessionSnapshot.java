@@ -24,6 +24,7 @@ final class DurableSessionSnapshot implements AutoCloseable {
   private final FileChannel lockChannel;
   private final FileLock lock;
   private final byte[] owner;
+  private final Path pending;
   private byte[] current;
   private long version;
   private boolean closed,poisoned;
@@ -38,6 +39,10 @@ final class DurableSessionSnapshot implements AutoCloseable {
     if(Files.isSymbolicLink(root)||!root.equals(root.toRealPath())||!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS)||
         !Files.getPosixFilePermissions(root,LinkOption.NOFOLLOW_LINKS).equals(PosixFilePermissions.fromString("rwx------")))throw new IOException("STORE_PRIVATE_ROOT");
     owner=new byte[32];for(int i=0;i<owner.length;i++)owner[i]=(byte)Integer.parseInt(trustedOwner.substring(2*i,2*i+2),16);
+    byte[] ownerDigest=hash(owner);
+    StringBuilder stagingName=new StringBuilder("snapshot-");
+    for(byte part:ownerDigest)stagingName.append(Character.forDigit((part>>>4)&15,16)).append(Character.forDigit(part&15,16));
+    pending=Paths.get(stagingName.append(".pending").toString());
     DirectoryStream<Path> opened=Files.newDirectoryStream(root);
     if(!(opened instanceof SecureDirectoryStream)){opened.close();throw new IOException("STORE_SECURE_DIRECTORY_UNAVAILABLE");}
     directory=(SecureDirectoryStream<Path>)opened;
@@ -56,13 +61,26 @@ final class DurableSessionSnapshot implements AutoCloseable {
       try{acquired=channel.tryLock();}catch(OverlappingFileLockException busy){throw new IOException("STORE_OWNER_BUSY");}
       if(acquired==null)throw new IOException("STORE_OWNER_BUSY");
       readExisting();
+      discardInterruptedCommit();
     }catch(IOException|RuntimeException failure){
+      if(current!=null)Arrays.fill(current,(byte)0);
+      Arrays.fill(owner,(byte)0);
       try{if(acquired!=null)acquired.release();}finally{try{if(channel!=null)channel.close();}finally{try{directory.close();}finally{synchronized(OPEN_ROOTS){OPEN_ROOTS.remove(rootKey);}}}}
       throw failure;
     }
     lockChannel=channel;lock=acquired;
   }
   private static byte[] hash(byte[] bytes)throws IOException{try{return MessageDigest.getInstance("SHA-256").digest(bytes);}catch(GeneralSecurityException impossible){throw new IOException("STORE_SHA_UNAVAILABLE");}}
+  private void discardInterruptedCommit()throws IOException{
+    // The committed name is the only published state. Under the owner lock,
+    // a remaining staging file from this owner is an interrupted write.
+    try{
+      PosixFileAttributes attributes=directory.getFileAttributeView(pending,PosixFileAttributeView.class,LinkOption.NOFOLLOW_LINKS).readAttributes();
+      if(!attributes.isRegularFile()||!attributes.permissions().equals(PosixFilePermissions.fromString("rw-------"))
+          ||attributes.size()>84L+SessionSnapshotCodec.MAX_BYTES)throw new IOException("STORE_PENDING_TYPE");
+      directory.deleteFile(pending);
+    }catch(NoSuchFileException absent){/* No interrupted write. */}
+  }
   private void readExisting()throws IOException{
     try{
       BasicFileAttributes attr=directory.getFileAttributeView(STATE,BasicFileAttributeView.class,LinkOption.NOFOLLOW_LINKS).readAttributes();
@@ -86,25 +104,29 @@ final class DurableSessionSnapshot implements AutoCloseable {
   synchronized long commit(long expectedVersion,byte[] input)throws IOException{
     alive();if(expectedVersion!=version||version==Long.MAX_VALUE)throw new IOException("STORE_STALE_VERSION");
     if(input==null||input.length>SessionSnapshotCodec.MAX_BYTES)throw new IOException("STORE_PAYLOAD_BOUND");
-    byte[] payload=input.clone();SessionSnapshotCodec.validate(payload);byte[] digest=hash(payload);long next=version+1;
-    ByteBuffer encoded=ByteBuffer.allocate(84+payload.length).put(MAGIC).put(owner).putLong(next).putInt(payload.length).put(digest).put(payload);encoded.flip();
-    Path temporary=Paths.get("tmp-"+UUID.randomUUID());boolean renamed=false,created=false;
+    byte[] payload=input.clone();long next=version+1;
+    ByteBuffer encoded=ByteBuffer.allocate(84+payload.length);
+    boolean renamed=false,created=false;
     try{
-      try(SeekableByteChannel candidate=directory.newByteChannel(temporary,new HashSet<OpenOption>(Arrays.asList(StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))){
+      SessionSnapshotCodec.validate(payload);
+      encoded.put(MAGIC).put(owner).putLong(next).putInt(payload.length).put(hash(payload)).put(payload).flip();
+      try(SeekableByteChannel candidate=directory.newByteChannel(pending,new HashSet<OpenOption>(Arrays.asList(StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))){
         created=true;if(!(candidate instanceof FileChannel))throw new IOException("STORE_FORCE_UNAVAILABLE");
         while(encoded.hasRemaining())((FileChannel)candidate).write(encoded);
         ((FileChannel)candidate).force(true);
       }
-      directory.move(temporary,directory,STATE);renamed=true;
+      directory.move(pending,directory,STATE);renamed=true;
       try(SeekableByteChannel candidate=directory.newByteChannel(Paths.get("."),new HashSet<OpenOption>(Arrays.asList(StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS)))){
         if(!(candidate instanceof FileChannel))throw new IOException("STORE_DIRECTORY_FORCE_UNAVAILABLE");
         ((FileChannel)candidate).force(true);
       }
       if(current!=null)Arrays.fill(current,(byte)0);current=payload;version=next;return next;
     }catch(IOException|RuntimeException failure){
+      Arrays.fill(payload,(byte)0);
       if(renamed){poisoned=true;throw new IOException("STORE_COMMIT_INDETERMINATE",failure);}
-      Arrays.fill(payload,(byte)0);throw failure;
-    }finally{if(created&&!renamed)try{directory.deleteFile(temporary);}catch(NoSuchFileException ignored){}}
+      if(created)try{directory.deleteFile(pending);}catch(IOException cleanup){failure.addSuppressed(cleanup);poisoned=true;}
+      throw failure;
+    }finally{Arrays.fill(encoded.array(),(byte)0);}
   }
   private void alive()throws IOException{if(closed||poisoned)throw new IOException(poisoned?"STORE_INDETERMINATE_REOPEN_REQUIRED":"STORE_CLOSED");}
   synchronized void bindLaunch(Object owner)throws IOException{

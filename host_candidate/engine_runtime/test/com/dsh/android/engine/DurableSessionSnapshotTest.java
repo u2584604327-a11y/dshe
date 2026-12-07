@@ -1,5 +1,5 @@
 package com.dsh.android.engine;
-import java.io.*;import java.nio.file.*;import java.nio.file.attribute.*;import java.util.*;import java.util.concurrent.*;
+import java.io.*;import java.nio.channels.FileChannel;import java.nio.file.*;import java.nio.file.attribute.*;import java.security.MessageDigest;import java.util.*;import java.util.concurrent.*;
 /** Real host filesystem/force/rename/lock and restart. Not an Android claim. */
 public final class DurableSessionSnapshotTest {
   private static final String OWNER=String.join("",Collections.nCopies(64,"a"));
@@ -30,6 +30,12 @@ public final class DurableSessionSnapshotTest {
     Future<String> result=reader.submit(()->{ByteArrayOutputStream bytes=new ByteArrayOutputStream();int b;while((b=child.getInputStream().read())!=-1&&b!='\n'){if(bytes.size()>=128)throw new IOException("CHILD_ACK_BOUND");if(b!='\r')bytes.write(b);}return bytes.toString("US-ASCII");});
     try{return result.get(8,TimeUnit.SECONDS);}finally{reader.shutdownNow();}
   }
+  private static Path interruptedCommit(Path root)throws Exception{
+    byte[] identity=new byte[32];Arrays.fill(identity,(byte)0xaa);
+    StringBuilder name=new StringBuilder("snapshot-");
+    for(byte part:MessageDigest.getInstance("SHA-256").digest(identity))name.append(String.format(Locale.ROOT,"%02x",part&255));
+    return root.resolve(name.append(".pending").toString());
+  }
   public static void main(String[] args)throws Exception{
     if(args.length==2&&args[0].equals("--android"))System.out.println("OWNER_SNAPSHOT_STAGE=ANDROID_ENTRY");
     if(args.length==2&&args[0].equals("--try-lock")){
@@ -37,8 +43,15 @@ public final class DurableSessionSnapshotTest {
       catch(IOException busy){if(!"STORE_OWNER_BUSY".equals(busy.getMessage()))throw busy;System.out.println("OWNER_SNAPSHOT_CHILD_LOCK=DENY_BUSY");}return;
     }
     if(args.length==2&&args[0].equals("--publish")){
-      DurableSessionSnapshot store=new DurableSessionSnapshot(Paths.get(args[1]),OWNER);
+      Path root=Paths.get(args[1]);
+      DurableSessionSnapshot store=new DurableSessionSnapshot(root,OWNER);
       store.commit(0,snapshot("/dsh-home/record",new byte[]{4,5,6}));
+      // Leave a partial second write in the staging position while holding the
+      // real owner lock. The parent kills this process without closing the store.
+      Path pending=interruptedCommit(root);
+      Files.createFile(pending,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+      Files.write(pending,new byte[]{1,2,3});
+      try(FileChannel channel=FileChannel.open(pending,StandardOpenOption.WRITE)){channel.force(true);}
       System.out.println("OWNER_SNAPSHOT_CHILD_COMMIT=FORCED");System.out.flush();
       new CountDownLatch(1).await(30,TimeUnit.SECONDS);store.read();throw new AssertionError("parent_did_not_kill_child");
     }
@@ -55,6 +68,7 @@ public final class DurableSessionSnapshotTest {
     linked[7]='1';
     denied(()->SessionSnapshotCodec.validate(linked),"SNAPSHOT_ENTRY");
     Path root=android?Files.createTempDirectory(Paths.get(args[1]),"dsh-durable-owner-"):Files.createTempDirectory("dsh-durable-owner-");Files.setPosixFilePermissions(root,PosixFilePermissions.fromString("rwx------"));
+    Path pending=interruptedCommit(root),escaped=root.resolve("unrelated");
     byte[] first=snapshot("/dsh-home/record",new byte[]{1,2,3}),second=snapshot("/dsh-home/record",new byte[]{4,5,6});
     try{
       System.out.println("OWNER_SNAPSHOT_STAGE=OPEN");
@@ -85,7 +99,7 @@ public final class DurableSessionSnapshotTest {
       System.out.println("OWNER_SNAPSHOT_STAGE=SYMLINK_NEGATIVES");
       Path link=root.resolve("root-link");Files.createSymbolicLink(link,root);
       denied(()->new DurableSessionSnapshot(link,OWNER),"STORE_PRIVATE_ROOT");Files.delete(link);
-      Path escaped=root.resolve("unrelated");Files.write(escaped,new byte[]{9,8,7});
+      Files.write(escaped,new byte[]{9,8,7});
       Files.delete(root.resolve("snapshot.bin"));Files.createSymbolicLink(root.resolve("snapshot.bin"),escaped);
       denied(()->new DurableSessionSnapshot(root,OWNER),"STORE_STATE_TYPE");yes(Arrays.equals(Files.readAllBytes(escaped),new byte[]{9,8,7}),"no_symlink_target_touch");
       Files.delete(root.resolve("snapshot.bin"));Files.delete(escaped);
@@ -97,11 +111,20 @@ public final class DurableSessionSnapshotTest {
         child.destroyForcibly();yes(child.waitFor(8,TimeUnit.SECONDS)&&child.exitValue()!=0,"child_killed_without_close");
       }finally{if(child.isAlive()){child.destroyForcibly();child.waitFor(2,TimeUnit.SECONDS);}}
       System.out.println("OWNER_SNAPSHOT_STAGE=RECOVER_AFTER_KILL");
+      yes(Files.exists(pending),"partial_write_present_after_kill");
+      denied(()->new DurableSessionSnapshot(root,OWNER.replace('a','b')),"STORE_ENVELOPE");
+      yes(Files.exists(pending),"foreign_owner_cannot_remove_pending_write");
       try(DurableSessionSnapshot restarted=new DurableSessionSnapshot(root,OWNER)){
         yes(restarted.read().version==1&&Arrays.equals(restarted.read().bytes,second),"forced_commit_survives_process_halt_and_releases_lock");
+        yes(!Files.exists(pending),"interrupted_write_is_discarded_only_by_matching_owner");
+        yes(restarted.commit(1,first)==2,"next_commit_succeeds_after_interrupted_write");
       }
+      Files.write(escaped,new byte[]{9,8,7});
+      Files.createSymbolicLink(pending,escaped);
+      denied(()->new DurableSessionSnapshot(root,OWNER),"STORE_PENDING_TYPE");
+      yes(Files.isSymbolicLink(pending)&&Arrays.equals(Files.readAllBytes(escaped),new byte[]{9,8,7}),"pending_symlink_not_followed_or_removed");
       System.out.println("OWNER_SNAPSHOT_REAL_FILE_FORCE_ATOMIC_REPLACE_DIRECTORY_FORCE_AND_PROCESS_RESTART="+(android?"PASS_ANDROID35_SHELL_UID":"PASS_HOST")+" checks="+checks);
       System.out.println("OWNER_SNAPSHOT_ISOLATED_NODE_WIRE_AND_PRODUCTION_OWNER=NOT_TESTED");
-    }finally{for(String name:new String[]{"snapshot.bin","owner.lock"})Files.deleteIfExists(root.resolve(name));Files.delete(root);}
+    }finally{Files.deleteIfExists(pending);Files.deleteIfExists(escaped);for(String name:new String[]{"snapshot.bin","owner.lock"})Files.deleteIfExists(root.resolve(name));Files.delete(root);}
   }
 }
