@@ -27,6 +27,7 @@ final class DurableSessionSnapshot implements AutoCloseable {
   private byte[] current;
   private long version;
   private boolean closed,poisoned;
+  private Object launchOwner;
   static final class State {
     final long version;final byte[] bytes;
     State(long version,byte[] bytes){this.version=version;this.bytes=bytes.clone();}
@@ -106,8 +107,17 @@ final class DurableSessionSnapshot implements AutoCloseable {
     }finally{if(created&&!renamed)try{directory.deleteFile(temporary);}catch(NoSuchFileException ignored){}}
   }
   private void alive()throws IOException{if(closed||poisoned)throw new IOException(poisoned?"STORE_INDETERMINATE_REOPEN_REQUIRED":"STORE_CLOSED");}
+  synchronized void bindLaunch(Object owner)throws IOException{
+    alive();
+    if(owner==null||launchOwner!=null)throw new IOException("STORE_LAUNCH_ALREADY_BOUND");
+    launchOwner=owner;
+  }
+  synchronized void requireLaunch(Object owner)throws IOException{
+    alive();
+    if(owner==null||launchOwner!=owner)throw new IOException("STORE_LAUNCH_OWNER");
+  }
   @Override public synchronized void close()throws IOException{
-    if(closed)return;closed=true;if(current!=null)Arrays.fill(current,(byte)0);Arrays.fill(owner,(byte)0);
+    if(closed)return;closed=true;launchOwner=null;if(current!=null)Arrays.fill(current,(byte)0);Arrays.fill(owner,(byte)0);
     try{lock.release();}finally{try{lockChannel.close();}finally{try{directory.close();}finally{synchronized(OPEN_ROOTS){OPEN_ROOTS.remove(rootKey);}}}}
   }
 }

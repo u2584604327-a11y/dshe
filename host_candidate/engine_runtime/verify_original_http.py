@@ -73,32 +73,21 @@ def reference(apk, destination, wire):
     print('HTTP_TEST_ORIGINAL_COMPLETE_RESOURCE_CLOSURE=PASS members=30411 bytes=262498938')
 
 
+def pinned_source_blob(object_id, error):
+    cached=subprocess.run(['git','-C',str(ROOT),'cat-file','blob',object_id],capture_output=True)
+    if cached.returncode==0:
+        blob=cached.stdout
+    else:
+        # A shallow Actions checkout can still retrieve the original public blob.
+        encoded=subprocess.check_output(['gh','api',f'/repos/u2584604327-a11y/dshe/git/blobs/{object_id}',
+                                         '--jq','.content'],timeout=15)
+        blob=base64.b64decode(b''.join(encoded.split()),validate=True)
+    require(hashlib.sha1(b'blob '+str(len(blob)).encode()+b'\0'+blob).hexdigest()==object_id,error)
+    return blob
+
+
 def verify_snapshot_lock_reproduction(work):
-    source=ROOT/'src/com/dsh/android/engine/DurableSessionSnapshot.java'
-    old=source.read_text()
-    additions=[
-        '  // A second descriptor close can release this VM\'s POSIX locks on an inode.\n'
-        '  // Reserve the directory identity BEFORE opening another lock descriptor.\n'
-        '  private static final Set<Object> OPEN_ROOTS=new HashSet<>();\n'
-        '  private final Object rootKey;\n',
-        '    Object key;\n'
-        '    try{key=directory.getFileAttributeView(BasicFileAttributeView.class).readAttributes().fileKey();}\n'
-        '    catch(IOException failure){directory.close();throw failure;}\n'
-        '    if(key==null){directory.close();throw new IOException("STORE_FILE_KEY_UNAVAILABLE");}\n'
-        '    synchronized(OPEN_ROOTS){if(!OPEN_ROOTS.add(key)){directory.close();throw new IOException("STORE_OWNER_BUSY");}}\n'
-        '    rootKey=key;\n',
-    ]
-    for added in additions:
-        require(old.count(added)==1,'STORE_LEGACY_SOURCE_ANCHOR');old=old.replace(added,'')
-    cleanup=('    }catch(IOException|RuntimeException failure){\n'
-             '      try{if(acquired!=null)acquired.release();}finally{try{if(channel!=null)channel.close();}finally{try{directory.close();}finally{synchronized(OPEN_ROOTS){OPEN_ROOTS.remove(rootKey);}}}}\n'
-             '      throw failure;\n    }')
-    require(old.count(cleanup)==1,'STORE_LEGACY_CLEANUP_ANCHOR')
-    old=old.replace(cleanup,'    }catch(IOException|RuntimeException failure){if(acquired!=null)acquired.release();if(channel!=null)channel.close();directory.close();throw failure;}')
-    old=old.replace('try{lock.release();}finally{try{lockChannel.close();}finally{try{directory.close();}finally{synchronized(OPEN_ROOTS){OPEN_ROOTS.remove(rootKey);}}}}',
-                    'try{lock.release();}finally{try{lockChannel.close();}finally{directory.close();}}')
-    blob=old.encode();require(hashlib.sha1(b'blob '+str(len(blob)).encode()+b'\0'+blob).hexdigest()==
-        '7bcfffd5ff7b66d1a7f8e5d41ffa002c09807a96','STORE_ORIGINAL_FAILURE_BLOB')
+    blob=pinned_source_blob('7bcfffd5ff7b66d1a7f8e5d41ffa002c09807a96','STORE_ORIGINAL_FAILURE_BLOB')
     folder=work/'legacy-store';folder.mkdir();(folder/'DurableSessionSnapshot.java').write_bytes(blob)
     subprocess.run(['javac','--release','8','-d',str(folder),str(folder/'DurableSessionSnapshot.java'),
                     str(ROOT/'src/com/dsh/android/engine/SessionSnapshotCodec.java'),
@@ -247,18 +236,7 @@ def main():
                        check=True,timeout=300 if args.long_lifecycle else 90)
         # Recompile the byte-identified pre-fix source as an independent legacy
         # control. No original/baseline source or production gate is changed.
-        legacy_blob='65f69172ee029cb0566a8bf523e4d19d11382ced'
-        cached=subprocess.run(['git','-C',str(ROOT),'cat-file','blob',legacy_blob],capture_output=True)
-        if cached.returncode==0:
-            blob=cached.stdout
-        else:
-            # Actions uses a shallow checkout. Fetch only this public historical
-            # blob so later changes to the active relay cannot change the control.
-            encoded=subprocess.check_output(['gh','api',f'/repos/u2584604327-a11y/dshe/git/blobs/{legacy_blob}',
-                                             '--jq','.content'],timeout=15)
-            blob=base64.b64decode(b''.join(encoded.split()),validate=True)
-        require(hashlib.sha1(b'blob '+str(len(blob)).encode()+b'\0'+blob).hexdigest()==
-                legacy_blob,'LEGACY_STDIN_SOURCE_BLOB')
+        blob=pinned_source_blob('65f69172ee029cb0566a8bf523e4d19d11382ced','LEGACY_STDIN_SOURCE_BLOB')
         legacy_source=work/'legacy-source/com/dsh/android/p68/P68AndroidBinderIntake.java'
         legacy_source.parent.mkdir(parents=True);legacy_source.write_bytes(blob)
         legacy_classes=work/'legacy-classes'

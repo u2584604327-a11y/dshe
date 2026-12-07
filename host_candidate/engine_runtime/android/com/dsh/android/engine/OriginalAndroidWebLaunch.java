@@ -34,7 +34,8 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         this.root = root;
     }
 
-    static OriginalAndroidWebLaunch prepare(Context host, Integer port) throws Exception {
+    static OriginalAndroidWebLaunch prepare(Context host, Integer port, DurableSessionSnapshot approvedStore)
+            throws Exception {
         if (!"com.dsh.p51.networkprobe".equals(host.getPackageName()) || android.os.Process.isIsolated()) {
             throw new SecurityException("MAIN_LAUNCH_TEST_OWNER_REQUIRED");
         }
@@ -81,6 +82,7 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             OriginalWebLaunch plan = OriginalWebLaunch.capture(original, node, entry, workspace.toFile(),
                     patch.toFile(), workspacePatchBytes, mobilePatch.toFile(), mobilePatchBytes, mobile,
                     browserPatch.toFile(), browserPatchBytes, browser);
+            plan.bindStore(approvedStore);
             return new OriginalAndroidWebLaunch(engine, original, plan, application, root);
         } catch (Exception | LinkageError failure) {
             try { removeLayout(root); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
@@ -93,6 +95,7 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             throw new IOException("MAIN_CHILD_CLAIM_DENIED");
         }
         plan.requireSame(original);
+        plan.requireStore();
         claimed = true;
     }
 
@@ -101,13 +104,18 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             throw new IOException("MAIN_CHILD_CLAIM_DENIED");
         }
         plan.requireSame(original);
+        plan.requireStore();
     }
 
     @Override public void close() throws IOException {
         synchronized (this) {
             closed = true;
         }
-        removeLayout(root);
+        try {
+            plan.closeStore();
+        } finally {
+            removeLayout(root);
+        }
     }
 
     private static void removeLayout(Path root) throws IOException {

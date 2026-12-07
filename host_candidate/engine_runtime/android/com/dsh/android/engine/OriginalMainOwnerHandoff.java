@@ -48,7 +48,6 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
     private final OriginalAndroidWebLaunch owner;
     private final OriginalMainSession session;
     private final P37RemoteProcess child;
-    private final DurableSessionSnapshot store;
     private final long issuedAt = System.nanoTime();
     private boolean revoked;
     private boolean accepted;
@@ -57,22 +56,21 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
     private ActivationFailure activationFailure;
 
     private OriginalMainOwnerHandoff(OriginalAndroidWebLaunch owner, OriginalMainSession session,
-            P37RemoteProcess child, DurableSessionSnapshot store) {
+            P37RemoteProcess child) {
         this.owner = owner;
         this.session = session;
         this.child = child;
-        this.store = store;
     }
 
     static OriginalMainOwnerHandoff offer(OriginalAndroidWebLaunch owner, OriginalMainSession session,
-            P37RemoteProcess child, DurableSessionSnapshot store) throws IOException {
-        if (store == null) throw new IOException("MAIN_OWNER_STORE_REQUIRED");
+            P37RemoteProcess child) throws IOException {
         owner.plan.requireSame(owner.original);
+        owner.plan.requireStore();
         synchronized (pending) {
             if (pending.containsKey(owner.engine) || pending.size() >= 8 || !session.reserveHandoff(owner, child)) {
                 throw new IOException("MAIN_OWNER_HANDOFF_UNAVAILABLE");
             }
-            OriginalMainOwnerHandoff handoff = new OriginalMainOwnerHandoff(owner, session, child, store);
+            OriginalMainOwnerHandoff handoff = new OriginalMainOwnerHandoff(owner, session, child);
             pending.put(owner.engine, handoff);
             return handoff;
         }
@@ -132,7 +130,7 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
             if (Looper.myLooper() == Looper.getMainLooper()) throw new IOException("MAIN_OWNER_BACKGROUND_REQUIRED");
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("MAIN_OWNER_START_INTERRUPTED");
             stage = "TRANSPORT";
-            HttpProcessTransport process = session.openLaunchTransport(child, owner, store);
+            HttpProcessTransport process = session.openLaunchTransport(child, owner);
             stage = "STARTUP_OUTPUT";
             OriginalMainStartup startup = OriginalMainStartup.await(process);
             stage = "HTTP_READY";
@@ -193,7 +191,7 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
         try {
             session.close();
         } finally {
-            try { store.close(); } catch (IOException ignored) { /* Preserve the activation failure. */ }
+            try { owner.plan.closeStore(); } catch (IOException ignored) { /* Preserve the activation failure. */ }
         }
     }
 

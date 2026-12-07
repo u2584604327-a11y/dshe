@@ -95,9 +95,15 @@ final class HttpProcessTransport extends Process implements Closeable {
     this(authenticatedChild,hostSession,ownerEpoch,requestedPort,mergedError,profileStore,null);
   }
   static HttpProcessTransport forOriginalWebLaunch(Process child,String session,long epoch,
-      OriginalWebLaunch launch,DurableSessionSnapshot store)throws IOException{
-    if(launch==null||store==null)throw new IOException("MAIN_LAUNCH_CAPABILITY_REQUIRED");
-    return new HttpProcessTransport(child,session,epoch,launch.port(),true,store,launch);
+      OriginalWebLaunch launch)throws IOException{
+    if(launch==null)throw new IOException("MAIN_LAUNCH_CAPABILITY_REQUIRED");
+    DurableSessionSnapshot store=launch.takeStore();
+    try{
+      return new HttpProcessTransport(child,session,epoch,launch.port(),true,store,launch);
+    }catch(IOException|RuntimeException failure){
+      try{store.close();}catch(IOException cleanup){failure.addSuppressed(cleanup);}
+      throw failure;
+    }
   }
   private HttpProcessTransport(Process authenticatedChild,String hostSession,long ownerEpoch,Integer requestedPort,
       boolean mergedError,DurableSessionSnapshot profileStore,OriginalWebLaunch launch)throws IOException{
@@ -322,13 +328,32 @@ final class HttpProcessTransport extends Process implements Closeable {
     try{
       while(!closed.get()){
         Socket socket=listener.accept();
-        if(!socket.getInetAddress().isLoopbackAddress()||peers.size()>=MAX_CONNECTIONS){socket.close();continue;}
-        socket.setTcpNoDelay(true);socket.setSoTimeout(0); // Original HTTP header/request timers own idle/SSE policy.
-        int id=allocated.incrementAndGet();if(id<=0){socket.close();throw new IOException("ID_EXHAUSTED");}
-        Peer peer=new Peer(id,socket);peers.put(id,peer);
-        byte[] address=socket.getInetAddress().getAddress();
-        if(address.length!=4){peer.close(false);throw new IOException("PEER_FAMILY");}
-        send(OPEN,id,ByteBuffer.allocate(8).put(address).putInt(socket.getPort()).array());peer.start();
+        boolean published=false;
+        try{
+          if(!socket.getInetAddress().isLoopbackAddress())continue;
+          socket.setTcpNoDelay(true);socket.setSoTimeout(0); // Original HTTP header/request timers own idle/SSE policy.
+          byte[] address=socket.getInetAddress().getAddress();
+          if(address.length!=4)throw new IOException("PEER_FAMILY");
+          Peer peer;
+          // Stop/close revoke admission under this same monitor. Any socket
+          // published here is visible to their subsequent peer cleanup.
+          synchronized(this){
+            if(!accepting.get()||stopping.get()||closed.get())return;
+            if(peers.size()>=MAX_CONNECTIONS)continue;
+            int id=allocated.incrementAndGet();
+            if(id<=0)throw new IOException("ID_EXHAUSTED");
+            peer=new Peer(id,socket);
+            peers.put(id,peer);
+            try{
+              send(OPEN,id,ByteBuffer.allocate(8).put(address).putInt(socket.getPort()).array());
+              published=true;
+            }catch(IOException failed){
+              peer.close(false);
+              throw failed;
+            }
+          }
+          peer.start();
+        }finally{if(!published)socket.close();}
       }
     }catch(IOException error){if(!closed.get()&&accepting.get())fail("ACCEPT");}
   }

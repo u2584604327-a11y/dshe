@@ -20,9 +20,11 @@ final class OriginalMainSession implements AutoCloseable {
     private ResourceFailure(String code){super(code);}
   }
   private final Context context;private final ComponentName component;
+  private final Object receiver;
   private final LongConsumer progress;private final Handler main=new Handler(Looper.getMainLooper());
   private final AtomicBoolean closed=new AtomicBoolean();
   private final AtomicBoolean bindRequested=new AtomicBoolean(),childClaimed=new AtomicBoolean();
+  private final CompletableFuture<Void> connected=new CompletableFuture<>();
   private final CompletableFuture<P37RemoteProcess> started=new CompletableFuture<>();
   private final CompletableFuture<Void> httpAcknowledged=new CompletableFuture<>();
   private final CountDownLatch terminalObserved=new CountDownLatch(1);
@@ -85,6 +87,7 @@ final class OriginalMainSession implements AutoCloseable {
       worker=new Messenger(binder);
       try{
         binder.linkToDeath(died,0);linked=true;
+        connected.complete(null);
         startIfClaimed();
       }catch(RemoteException|RuntimeException bad){reject("SERVICE_LINK");}
     }
@@ -92,8 +95,10 @@ final class OriginalMainSession implements AutoCloseable {
     @Override public void onBindingDied(ComponentName name){reject("BINDING_DIED");}
     @Override public void onNullBinding(ComponentName name){reject("NULL_BINDING");}
   };
-  OriginalMainSession(Context host,LongConsumer progress)throws IOException{
+  OriginalMainSession(Context host,Object receiver,LongConsumer progress)throws IOException{
     context=verifyHost(host);
+    this.receiver=receiver;
+    requireReceiver();
     component=new ComponentName(context,OriginalMainIsolatedService.class);
     this.progress=progress;byte[] random=new byte[32];new SecureRandom().nextBytes(random);
     StringBuilder id=new StringBuilder();for(byte b:random)id.append(String.format(Locale.ROOT,"%02x",b&255));session=id.toString();Arrays.fill(random,(byte)0);
@@ -130,6 +135,20 @@ final class OriginalMainSession implements AutoCloseable {
     }
     return app;
   }
+  private void requireReceiver()throws IOException{
+    try{
+      Class<?> engine=Class.forName("com.dsh.android.EngineManager",false,context.getClassLoader());
+      if(receiver==null||receiver.getClass()!=engine)
+        throw new IOException("MAIN_OWNER_ENGINE_RECEIVER");
+      if(OriginalRuntimeSource.ORIGINAL_PACKAGE.equals(context.getPackageName())){
+        Object current=engine.getDeclaredMethod("access$getInstance$cp").invoke(null);
+        Object owner=engine.getDeclaredMethod("access$getContext$p",engine).invoke(null,receiver);
+        if(current!=receiver||owner!=context)throw new IOException("MAIN_OWNER_ENGINE_RECEIVER");
+      }
+    }catch(ReflectiveOperationException|RuntimeException|LinkageError denied){
+      throw new IOException("MAIN_OWNER_ENGINE_RECEIVER");
+    }
+  }
   void bind(){
     if(!bindRequested.compareAndSet(false,true))throw new IllegalStateException("MAIN_BIND_ALREADY_REQUESTED");
     main.post(()->{
@@ -143,10 +162,21 @@ final class OriginalMainSession implements AutoCloseable {
       }catch(RuntimeException denied){reject("BIND_EXCEPTION");}
     });
   }
+  void awaitUnclaimedBinding()throws IOException,InterruptedException{
+    if(Looper.myLooper()==Looper.getMainLooper()||!bindRequested.get())
+      throw new IOException("MAIN_OWNER_BIND_REQUIRED");
+    try{connected.get(15,TimeUnit.SECONDS);}
+    catch(ExecutionException|TimeoutException denied){close();throw new IOException("MAIN_OWNER_BIND_UNAVAILABLE");}
+    synchronized(this){
+      if(closed.get()||childClaimed.get()||startTransferred||pipes!=null||started.isDone())
+        throw new IOException("MAIN_OWNER_BIND_HAS_CHILD");
+    }
+  }
   private synchronized void startIfClaimed(){
     if(closed.get()||!linked||startTransferred||launchOwner==null)return;
     startTransferred=true;
     try{
+      requireReceiver();
       launchOwner.requireClaim(context);
       pipes=P68AndroidBinderIntake.HostPipes.create();
       intake=new P68AndroidBinderIntake(session,new P37RemoteProcess.RemoteControl(){
@@ -163,7 +193,7 @@ final class OriginalMainSession implements AutoCloseable {
   P37RemoteProcess awaitChild(OriginalAndroidWebLaunch owner)throws Exception{
     if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("MAIN_TEST_BACKGROUND_REQUIRED");
     synchronized(this){
-      if(!bindRequested.get()||closed.get()||owner==null
+      if(!bindRequested.get()||closed.get()||owner==null||owner.engine!=receiver
           ||!childClaimed.compareAndSet(false,true))
         throw new IOException("MAIN_CHILD_CLAIM_DENIED");
       owner.claimFor(context);
@@ -185,11 +215,11 @@ final class OriginalMainSession implements AutoCloseable {
   String workerStdinTermination(){return workerStdinTermination;}
   String childState(){P37RemoteProcess child=process;return child==null?"NONE":child.terminalReason().name();}
   synchronized String transportFailure(){return launchTransport==null?"NONE/NONE":launchTransport.failure();}
-  HttpProcessTransport openLaunchTransport(P37RemoteProcess exact,OriginalAndroidWebLaunch launch,
-      DurableSessionSnapshot store)throws IOException{
+  HttpProcessTransport openLaunchTransport(P37RemoteProcess exact,OriginalAndroidWebLaunch launch)throws IOException{
     synchronized(this){
       if(!ownsReservation(launch,exact))
         throw new IOException("MAIN_LAUNCH_AUTHENTICATED_CHILD_REQUIRED");
+      launch.requireClaim(context);
       transportOpened=true;
     }
     launchPhase=LaunchPhase.RESOURCE_TRANSFER;
@@ -200,7 +230,7 @@ final class OriginalMainSession implements AutoCloseable {
     }
     if(closed.get()||!ownsChild(exact))throw new IOException("MAIN_TEST_SESSION_CLOSED");
     launchPhase=LaunchPhase.LOOPBACK_TRANSPORT;
-    HttpProcessTransport transport=HttpProcessTransport.forOriginalWebLaunch(exact,session,epoch,launch.plan,store);
+    HttpProcessTransport transport=HttpProcessTransport.forOriginalWebLaunch(exact,session,epoch,launch.plan);
     synchronized(this){
       if(!closed.get()){
         launchTransport=transport;
@@ -338,6 +368,7 @@ final class OriginalMainSession implements AutoCloseable {
     }
     if(active!=null)active.revokeReady();
     terminalObserved.countDown();
+    connected.completeExceptionally(new IOException("MAIN_TEST_SESSION_CLOSED"));
     httpAcknowledged.completeExceptionally(new IOException("MAIN_TEST_SESSION_CLOSED"));
     started.completeExceptionally(new IOException("MAIN_TEST_SESSION_CLOSED"));
     if(process!=null&&process.isAlive())process.destroyForcibly();

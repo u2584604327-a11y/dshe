@@ -38,6 +38,24 @@ try {
        request.signal.addEventListener('abort',()=>{clearInterval(timer);controller.close();},{once:true});
      }
    }),{headers:{'content-type':'text/event-stream'}})});
+ let confirmSseCancelled;
+ const sseCancelled=new Promise(resolve=>{confirmSseCancelled=resolve;});
+ ctx.connection.fetch.register({path:'/api/transport-sse-hold',methods:['GET'],requestBody:'buffered',
+   fetch:request=>new Response(new ReadableStream({
+     start(controller){
+       controller.enqueue(new TextEncoder().encode('data: waiting\n\n'));
+       // The signed bridge terminates cooperative streams through Request.signal.
+       request.signal.addEventListener('abort',()=>{controller.close();confirmSseCancelled(204);},{once:true});
+     }
+   }),{headers:{'content-type':'text/event-stream'}})});
+ ctx.connection.fetch.register({path:'/api/transport-sse-cancelled',methods:['GET'],requestBody:'buffered',
+   fetch:async()=>{
+     let timeout;
+     try{
+       const deadline=new Promise(resolve=>{timeout=setTimeout(()=>resolve(504),3000);});
+       return new Response(null,{status:await Promise.race([sseCancelled,deadline])});
+     }finally{clearTimeout(timeout);}
+   }});
  await web[Service.init]();
  const rendered=web.renderIndex(await readFile(root+'/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html','utf8')).replace(/<head(?:\s[^>]*)?>/i,open=>`${open}<base href="./">`);
  process.stdout.write('DSH_INDEX_SHA='+createHash('sha256').update(rendered).digest('hex')+'\n');

@@ -84,6 +84,28 @@ public final class HttpProcessTransportTest {
     }
   }
   private static void threadDrain(InputStream stream){Thread t=new Thread(()->{try{byte[] b=new byte[1024];while(stream.read(b)!=-1){}}catch(IOException ignored){}});t.setDaemon(true);t.start();}
+  private static void verifySseCancellation(Session session)throws Exception{
+    try(Socket socket=new Socket("127.0.0.1",session.port)){
+      socket.setSoTimeout(5000);
+      String request="GET /api/transport-sse-hold HTTP/1.1\r\nHost: "+session.authority()
+          +"\r\nCookie: "+session.cookie+"\r\nConnection: close\r\n\r\n";
+      socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+      InputStream in=socket.getInputStream();
+      yes(line(in).startsWith("HTTP/1.1 200 "),"sse_cancel_original_status");
+      Map<String,String> headers=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+      for(String row;!(row=line(in)).isEmpty();){
+        int colon=row.indexOf(':');
+        if(colon>0)headers.put(row.substring(0,colon),row.substring(colon+1).trim());
+      }
+      yes("chunked".equals(headers.get("Transfer-Encoding")),"sse_cancel_chunked");
+      byte[] first="data: waiting\n\n".getBytes(StandardCharsets.UTF_8);
+      yes(Integer.parseInt(line(in),16)==first.length&&Arrays.equals(exact(in,first.length),first),
+          "client_receives_sse_before_close");
+    }
+    yes(session.get("/api/transport-sse-cancelled",session.cookie).status==204,
+        "closing_idle_sse_aborts_original_request_signal");
+    yes(session.get("/",session.cookie).status==200,"sse_cancel_keeps_generation_live");
+  }
   public static void main(String[] a)throws Exception{
     node=a[0];fixture=a[1];reference=a[2];transport=a[3];home=a[4];
     String oldCookie,oldTarget;int samePort;
@@ -113,6 +135,7 @@ public final class HttpProcessTransportTest {
       catch(Exception failure){throw new AssertionError("stream_failure="+active.process.failure(),failure);}
       yes(echo.status==200&&MessageDigest.isEqual(echo.body,payload),"two_megabyte_bidirectional_stream");
       Response sse=active.get("/api/transport-sse",active.cookie);yes(sse.status==200&&new String(sse.body,StandardCharsets.UTF_8).equals("data: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\ndata: 5\n\ndata: 6\n\n"),"sse_frames_exact");
+      verifySseCancellation(active);
       byte[] stdin=new byte[96*1024];new SecureRandom().nextBytes(stdin);
       active.process.getOutputStream().write(stdin);active.process.getOutputStream().close();
       yes(active.stdout.readLine().equals("DSH_STDIN_SHA="+sha(stdin)),"application_stdin_and_eof_independent_of_http_ipc");

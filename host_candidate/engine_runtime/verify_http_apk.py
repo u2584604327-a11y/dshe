@@ -57,7 +57,7 @@ def verify_owner_activation(view,methods):
         refs=method_references(view,methods,owner,name)
         actual=tuple(ref for ref in refs if isinstance(ref,tuple) and len(ref)==4 and ref[:2] in selected)
         require(actual==expected,'MAIN_TEST_OWNER_ACTIVATION_CALL_ORDER')
-    calls(activity,'verify',reference(handoff,'offer',handoff,launch,session,child,store),
+    calls(activity,'verify',reference(handoff,'offer',handoff,launch,session,child),
           reference(activity,'invokeOriginalCoroutine','V',launch),reference(handoff,'verifiedLaunch',verified),
           reference(activity,'verifyOriginalReadyState','V',launch,verified),
           reference(handoff,'acceptOriginalReady','V',verified),
@@ -73,7 +73,7 @@ def verify_owner_activation(view,methods):
     calls(handoff,'claimOrDeny',reference('Lcom/dsh/android/p47/P47LaunchGate;','startOrDeny',process,builder),
           reference(handoff,'activate',process,builder))
     calls(handoff,'activate',reference(plan,'requireSame','V',builder),reference(handoff,'requireFresh','V'),
-          reference(session,'openLaunchTransport',transport,child,launch,store),
+          reference(session,'openLaunchTransport',transport,child,launch),
           reference(startup,'await',startup,transport),reference(startup,'verifyForReady',string),
           reference(startup,'requireVerifiedReady','V',process,string),
           reference(session,'confirmHttpVerified','V',launch,transport),
@@ -87,8 +87,11 @@ def verify_owner_activation(view,methods):
           reference(child,'matchesBoundIdentity','Z','I',string),
           reference('Ljava/util/concurrent/CompletableFuture;','complete','Z','Ljava/lang/Object;'))
     calls(session,'openLaunchTransport',reference(session,'ownsReservation','Z',launch,child),
+          reference(launch,'requireClaim','V','Landroid/content/Context;'),
           reference(session,'transferResources','V',child),reference(session,'ownsChild','Z',child),
-          reference(transport,'forOriginalWebLaunch',transport,process,string,'J',plan,store))
+          reference(transport,'forOriginalWebLaunch',transport,process,string,'J',plan))
+    calls(transport,'forOriginalWebLaunch',reference(plan,'takeStore',store))
+    calls(plan,'takeStore',reference(plan,'requireStore','V'))
     zip_file='Ljava/util/zip/ZipFile;'
     zip_entry='Ljava/util/zip/ZipEntry;'
     output_stream='Ljava/io/OutputStream;'
@@ -98,7 +101,8 @@ def verify_owner_activation(view,methods):
           reference('Ljava/io/BufferedOutputStream;','<init>','V',output_stream,'I'),
           reference(source,'streamEngine','V',output_stream))
     calls(launch,'prepare',reference(source,'open',source,context),
-          reference(source,'clientPlugin',plugin,kind),reference(source,'clientPlugin',plugin,kind))
+          reference(source,'clientPlugin',plugin,kind),reference(source,'clientPlugin',plugin,kind),
+          reference(plan,'bindStore','V',store))
     package_info='Landroid/content/pm/PackageInfo;'
     package_manager='Landroid/content/pm/PackageManager;'
     component='Landroid/content/ComponentName;'
@@ -112,9 +116,10 @@ def verify_owner_activation(view,methods):
           reference(package_manager,'getServiceInfo','Landroid/content/pm/ServiceInfo;',component,'I'))
     pipes='Lcom/dsh/android/p68/P68AndroidBinderIntake$HostPipes;'
     calls(session,'awaitChild',reference(launch,'claimFor','V',context))
-    calls(launch,'claimFor',reference(plan,'requireSame','V',builder))
-    calls(launch,'requireClaim',reference(plan,'requireSame','V',builder))
-    calls(session,'startIfClaimed',reference(launch,'requireClaim','V',context),
+    calls(launch,'claimFor',reference(plan,'requireSame','V',builder),reference(plan,'requireStore','V'))
+    calls(launch,'requireClaim',reference(plan,'requireSame','V',builder),reference(plan,'requireStore','V'))
+    calls(session,'startIfClaimed',reference(session,'requireReceiver','V'),
+          reference(launch,'requireClaim','V',context),
           reference(pipes,'create',pipes),
           reference('Landroid/os/Messenger;','send','V','Landroid/os/Message;'))
     calls(source,'streamEngine',

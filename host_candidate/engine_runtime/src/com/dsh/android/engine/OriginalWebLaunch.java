@@ -23,6 +23,8 @@ final class OriginalWebLaunch {
     private final File directory;
     private final Integer port;
     final OriginalClientPlugin mobile, browser;
+    private DurableSessionSnapshot store;
+    private boolean storeTaken;
 
     private OriginalWebLaunch(ProcessBuilder original, List<String> argv, Integer port,
             OriginalClientPlugin mobile, OriginalClientPlugin browser) {
@@ -104,6 +106,28 @@ final class OriginalWebLaunch {
         require(original != null && validPipes(original) && directory.equals(original.directory())
                 && argv.equals(original.command()) && environment.equals(original.environment()),
                 "MAIN_LAUNCH_CHANGED");
+    }
+
+    synchronized void bindStore(DurableSessionSnapshot approved) throws IOException {
+        require(!storeTaken && store == null && approved != null, "MAIN_LAUNCH_STORE_REQUIRED");
+        approved.bindLaunch(this);
+        store = approved;
+    }
+
+    synchronized void requireStore() throws IOException {
+        require(store != null && !storeTaken, "MAIN_LAUNCH_STORE_UNAVAILABLE");
+        store.requireLaunch(this);
+    }
+
+    synchronized DurableSessionSnapshot takeStore() throws IOException {
+        requireStore();
+        storeTaken = true;
+        return store;
+    }
+
+    synchronized void closeStore() throws IOException {
+        storeTaken = true;
+        if (store != null) store.close();
     }
 
     Integer port() { return port; }

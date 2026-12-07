@@ -7,6 +7,11 @@ import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;impo
  * Never an Android native, EngineManager coroutine, model or READY attestation. */
 public final class OriginalMainHostControlTest {
  static int checks;static void yes(boolean v,String code){checks++;if(!v)throw new AssertionError(code);}
+ @FunctionalInterface interface StoreCheck{void run()throws IOException;}
+ static void deniedStore(StoreCheck action,String code)throws IOException{
+  try{action.run();throw new AssertionError("storage_grant_accepted_"+code);}
+  catch(IOException denied){yes(code.equals(denied.getMessage()),"storage_grant_denial_"+code);}
+ }
  static void deniedReady(Process owner,String url)throws IOException{
   try{OriginalMainStartup.requireVerifiedReady(owner,url);throw new AssertionError("unverified_ready_accepted");}
   catch(IOException expected){yes("MAIN_READY_PROOF_REQUIRED".equals(expected.getMessage()),"ready_denial_is_private");}
@@ -80,12 +85,27 @@ public final class OriginalMainHostControlTest {
    ProcessBuilder builder=new ProcessBuilder(args[0],"--expose-internals","--no-warnings","--permission","--allow-fs-read="+args[1],"--allow-fs-read="+nativeFile,"--allow-fs-read=/dsh-runtime","--allow-fs-read=/dsh-home",args[1],executable.toString(),Integer.toString(generation));
    builder.directory(new File("/"));builder.environment().clear();builder.environment().put("HOME","/dsh-home");builder.environment().put("DSH_HOME","/dsh-home");
    actual=builder.start();HttpProcessTransport owned=null;
+   DurableSessionSnapshot store=null;
    try{
+    store=new DurableSessionSnapshot(root,ProfileSnapshotWireTest.OWNER);
+    launch.bindStore(store);
+    if(generation==0){
+     OriginalWebLaunch foreign=launch(launch.port(),false,launch.mobile,launch.browser);
+     DurableSessionSnapshot bound=store;
+     deniedStore(foreign::takeStore,"MAIN_LAUNCH_STORE_UNAVAILABLE");
+     deniedStore(()->foreign.bindStore(bound),"STORE_LAUNCH_ALREADY_BOUND");
+     deniedStore(()->bound.requireLaunch(foreign),"STORE_LAUNCH_OWNER");
+    }
     try(InputStream resource=Files.newInputStream(Paths.get(args[2]))){byte[] block=new byte[65536];int n;while((n=resource.read(block))!=-1)actual.getOutputStream().write(block,0,n);actual.getOutputStream().flush();}
-    owned=HttpProcessTransport.forOriginalWebLaunch(actual,ProfileSnapshotWireTest.OWNER,System.nanoTime(),launch,new DurableSessionSnapshot(root,ProfileSnapshotWireTest.OWNER));process=owned;
+    owned=HttpProcessTransport.forOriginalWebLaunch(actual,ProfileSnapshotWireTest.OWNER,System.nanoTime(),launch);process=owned;
+    deniedStore(launch::takeStore,"MAIN_LAUNCH_STORE_UNAVAILABLE");
     yes(process.getErrorStream().read()==-1,"original_main_engine_merged_stderr_contract");
     startup=OriginalMainStartup.await(process);port=startup.port();
-   }catch(Exception|AssertionError failure){if(owned!=null)owned.close();else actual.destroyForcibly();throw failure;}
+   }catch(Exception|AssertionError failure){
+    if(owned!=null)owned.close();else actual.destroyForcibly();
+    if(store!=null)try{store.close();}catch(IOException cleanup){failure.addSuppressed(cleanup);}
+    throw failure;
+   }
   }
   void login()throws Exception{
    CookieHandler previous=CookieHandler.getDefault();
@@ -174,6 +194,7 @@ public final class OriginalMainHostControlTest {
    System.out.println("ORIGINAL_MAIN_WORKSPACE_OVERLAY_SOURCE_OWNER_AND_DEFAULT_RPC=PASS_HOST");
    System.out.println("ORIGINAL_MAIN_BROWSER_AND_MOBILE_SIGNED_CLIENTS_AND_PRIVILEGE_FENCE=PASS_HOST");
    System.out.println("ORIGINAL_MAIN_OWNED_READY_PROOF_FOREIGN_CHANGED_RETIRED_AND_STOPPED=PASS_HOST");
+   System.out.println("ORIGINAL_MAIN_STORE_LAUNCH_SCOPE_AND_REPLAY=PASS_HOST");
    System.out.println("ORIGINAL_ARM64_BINDING_ANDROID_ENGINE_COROUTINE_MODEL_AND_READY=NOT_ATTESTED");
   }finally{ProfileSnapshotWireTest.clean(root);}
  }

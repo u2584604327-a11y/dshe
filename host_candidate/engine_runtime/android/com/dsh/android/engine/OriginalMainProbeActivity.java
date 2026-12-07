@@ -45,12 +45,24 @@ public final class OriginalMainProbeActivity extends Activity {
         if(closed.get())return;
         setStage("ORIGINAL_WORKSPACE_LAUNCH_PLAN");
         Integer portOption=generation==0?HttpProcessTransport.originalWebPortOption():Integer.valueOf(port);
-        try(OriginalAndroidWebLaunch launch=OriginalAndroidWebLaunch.prepare(this,portOption)){
-          if(generation==0)expectUnarmedCoroutineDenied(launch);
+        try(DurableSessionSnapshot store=new DurableSessionSnapshot(root,owner);
+            OriginalAndroidWebLaunch launch=OriginalAndroidWebLaunch.prepare(this,portOption,store)){
+          if(generation==0){
+            expectUnarmedCoroutineDenied(launch);
+            expectForeignReceiverDenied();
+          }
           if(closed.get())return;setStage(generation==0?"FIRST_BIND":"RESTART_BIND");
-          OriginalMainSession bound=new OriginalMainSession(this,
+          OriginalMainSession bound=new OriginalMainSession(this,launch.engine,
               sent->post("ORIGINAL_MAIN_RESOURCE_WIRE_BYTES_SENT="+sent));session=bound;bound.bind();
           try{
+            if(generation==0){
+              bound.awaitUnclaimedBinding();
+              try{bound.awaitChild(null);throw new IOException("MAIN_NO_OWNER_CLAIM_ACCEPTED");}
+              catch(IOException denied){require("MAIN_CHILD_CLAIM_DENIED".equals(denied.getMessage()),
+                  "MAIN_NO_OWNER_CLAIM_RESULT");}
+              bound.awaitUnclaimedBinding();
+              post("ORIGINAL_MAIN_BIND_WITHOUT_OWNER_DOES_NOT_START_CHILD=PASS");
+            }
             P37RemoteProcess raw=bound.awaitChild(launch);post("ORIGINAL_MAIN_AUTHENTICATED_ISOLATED_CHILD=PASS generation="+generation);
             try{bound.awaitChild(launch);throw new IllegalStateException("MAIN_CHILD_REPLAY_ACCEPTED");}
             catch(IOException denied){require("MAIN_CHILD_CLAIM_DENIED".equals(denied.getMessage()),"MAIN_CHILD_REPLAY_RESULT");}
@@ -58,15 +70,8 @@ public final class OriginalMainProbeActivity extends Activity {
             if(generation==0)bound.sendRejectedStopControlsForTest();
             if(closed.get())return;
             setStage("OWNER_BRIDGE_ACTIVATION");
-            DurableSessionSnapshot store=new DurableSessionSnapshot(root,owner);
-            OriginalMainOwnerHandoff lease;
-            try{lease=OriginalMainOwnerHandoff.offer(launch,bound,raw,store);}
-            catch(IOException|RuntimeException denied){
-              try{store.close();}catch(IOException release){denied.addSuppressed(release);}
-              throw denied;
-            }
             OriginalMainOwnerHandoff.VerifiedLaunch admitted;
-            try(OriginalMainOwnerHandoff offer=lease){
+            try(OriginalMainOwnerHandoff offer=OriginalMainOwnerHandoff.offer(launch,bound,raw)){
               if(retiredLaunch!=null)expectOwnedStartDenied(retiredLaunch);
               if(generation==0)expectClaimWithoutPrelaunchDenied(launch);
               invokeOriginalCoroutine(launch);
@@ -151,6 +156,14 @@ public final class OriginalMainProbeActivity extends Activity {
         report("ORIGINAL_MAIN_TRANSPORT_STATE="+transportFault);deny(stage.get());});
     }
     finally{if(root!=null)try{Files.deleteIfExists(root.resolve("snapshot.bin"));Files.deleteIfExists(root.resolve("owner.lock"));Files.delete(root);}catch(IOException ignored){}}
+  }
+  private void expectForeignReceiverDenied()throws IOException{
+    try(OriginalMainSession unexpected=new OriginalMainSession(this,new Object(),null)){
+      throw new IOException("MAIN_FOREIGN_RECEIVER_ACCEPTED");
+    }catch(IOException denied){
+      require("MAIN_OWNER_ENGINE_RECEIVER".equals(denied.getMessage()),"MAIN_FOREIGN_RECEIVER_RESULT");
+      post("ORIGINAL_MAIN_FOREIGN_ENGINE_RECEIVER=DENY");
+    }
   }
   private void verifyLongSession(OriginalAndroidWebLaunch launch,
       OriginalMainOwnerHandoff.VerifiedLaunch admitted,P37RemoteProcess child)throws Exception{
