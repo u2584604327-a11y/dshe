@@ -22,16 +22,22 @@ if(mode==='MERGED_STARTUP_DENIAL'){
 if(mode==='LOG_READER_CHANGE'){
  process.stdout.write(frame(16,0,1,portData));
  process.stdout.write(frame(21,0,2,Buffer.from('first log\n')));
- async function receive(type,length){
+ async function receive(){
   const header=await take(53);
-  if(header[4]!==type||header.readUInt32BE(17)!==length)throw Error('LOG_READER_CONTROL');
-  return take(length);
+  const type=header[4],length=header.readUInt32BE(17);
+  if(header.readUInt32BE(13)!==0||
+     !((type===8&&length===4)||(type===6&&length===1)))throw Error('LOG_READER_CONTROL');
+  return [type,await take(length)];
  }
- await receive(8,4);
- await receive(6,1);
+ // Log credit and an application write are independently queued by the host.
+ // Reading the first log does not establish their relative wire order.
+ const startup=new Map([await receive(),await receive()]);
+ if(startup.size!==2||startup.get(8).readUInt32BE()!==10||startup.get(6)[0]!==1)
+  throw Error('LOG_READER_STARTUP_CONTROL');
  process.stdout.write(frame(24,0,3,Buffer.from([0,0,0,1])));
  process.stdout.write(frame(21,0,4,Buffer.from('second log\n')));
- await receive(8,4);
+ const [type,credit]=await receive();
+ if(type!==8||credit.readUInt32BE()!==11)throw Error('LOG_READER_FINAL_CREDIT');
  await new Promise(resolve=>process.stdout.write(frame(25,0,5),resolve));
  process.exit(0);
 }
