@@ -136,6 +136,14 @@ def main():
         subprocess.run(['javac','--release','8','-cp',str(args.android_jar.resolve()),'-sourcepath',os.pathsep.join(roots),
                         '-d',str(classes),*map(str,sources)],check=True)
         classpath=str(classes)+os.pathsep+str(args.android_jar.resolve())
+        tls_fixture = work / 'model-tls-fixture.p12'
+        subprocess.run(['keytool', '-genkeypair', '-alias', 'local-model-transport-fixture', '-keyalg', 'RSA',
+                        '-validity', '1', '-storetype', 'PKCS12', '-keystore', str(tls_fixture),
+                        '-storepass', 'disposable-egress-fixture', '-keypass', 'disposable-egress-fixture',
+                        '-dname', 'CN=local model transport fixture', '-ext', 'SAN=dns:api.deepseek.com',
+                        '-noprompt'], check=True, capture_output=True, timeout=15)
+        subprocess.run(['java', '-cp', classpath, 'com.dsh.android.engine.OriginalAccountModelEgressTest',
+                        str(tls_fixture)], check=True, timeout=25)
         subprocess.run(['java','-cp',classpath,'com.dsh.android.p50.MainStartupDeadlineTest',node],
                        check=True,timeout=15)
         # Independent old-order counterfactual: keep the current implementation

@@ -30,6 +30,8 @@ final class HttpProcessTransport extends Process implements Closeable {
   static final int LISTEN=16, RESPONSE=17, RESPONSE_END=18, RESPONSE_CLOSE=19,
       REQUEST_ACK=20, LOG=21, STOP=22, APP_ACK=24, FINISH=25;
   private final Process child;
+  private final OriginalWebLaunch launchOwner;
+  private final long ownerEpoch;
   private final DurableSessionSnapshot profileStore;
   private final OriginalClientPlugin mobilePlugin, browserPlugin;
   private final Object snapshotLock=new Object();
@@ -63,6 +65,8 @@ final class HttpProcessTransport extends Process implements Closeable {
   private final AtomicReference<OriginalMainStartup.ReadyProof> readyProof=new AtomicReference<>();
   private final AtomicBoolean mainOutputClaimed=new AtomicBoolean();
   private volatile InputStream verifiedMainOutput;
+  private OriginalAccountModelEgress accountModelEgress;
+  private boolean accountModelEgressInstalled;
   private static final class Frame {
     final int type,id;final byte[] data;
     Frame(int type,int id,byte[] data){this.type=type;this.id=id;this.data=data;}
@@ -111,7 +115,8 @@ final class HttpProcessTransport extends Process implements Closeable {
        !hostSession.matches("[0-9a-f]{64}")||ownerEpoch<=0||
        (requestedPort==null?profileStore==null:requestedPort<0||requestedPort>65535))
       throw new IOException("AUTHENTICATED_RUNTIME_REQUIRED");
-    child=authenticatedChild;this.profileStore=profileStore;this.mergedError=mergedError;
+    child=authenticatedChild;launchOwner=launch;this.ownerEpoch=ownerEpoch;
+    this.profileStore=profileStore;this.mergedError=mergedError;
     mobilePlugin=launch==null?null:launch.mobile;browserPlugin=launch==null?null:launch.browser;
     session=new byte[32];for(int i=0;i<32;i++)session[i]=(byte)Integer.parseInt(hostSession.substring(i*2,i*2+2),16);
     epochBytes=ByteBuffer.allocate(8).putLong(ownerEpoch).array();
@@ -177,6 +182,18 @@ final class HttpProcessTransport extends Process implements Closeable {
   boolean hasCurrentReadyProof(){
     OriginalMainStartup.ReadyProof proof=readyProof.get();
     return proof!=null&&proof.isCurrent(this)&&readyProof.get()==proof;
+  }
+  synchronized void installAccountModelEgress(OriginalWebLaunch owner,OriginalAccountModelEgress egress)
+      throws IOException {
+    if(owner==null||owner!=launchOwner||egress==null||!egress.isFor(owner,ownerEpoch)||accountModelEgressInstalled
+        ||closed.get()||stopping.get()||!child.isAlive())throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
+    accountModelEgress=egress;
+    accountModelEgressInstalled=true;
+  }
+  synchronized OriginalAccountModelEgress.Exchange openAccountModelRequest(
+      OriginalAccountModelEgress.Operation operation,byte[] json)throws IOException {
+    if(accountModelEgress==null||!hasCurrentReadyProof())throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
+    return accountModelEgress.begin(launchOwner,ownerEpoch,operation,json);
   }
   String failure(){return failure+"/"+peerFault;}
   boolean awaitListening(long timeout,TimeUnit unit)throws InterruptedException{return listened.await(timeout,unit)&&accepting.get()&&!closed.get();}
@@ -497,8 +514,13 @@ final class HttpProcessTransport extends Process implements Closeable {
     }
     @Override public void close()throws IOException{synchronized(appInputLock){if(stdinOpen.compareAndSet(true,false)&&!closed.get()){appCredit.revoke();send(APP_END,0,new byte[0]);}}}
   };
-  synchronized void revokeReady(){
-    stopping.set(true);accepting.set(false);readyProof.set(null);
+  void revokeReady(){
+    OriginalAccountModelEgress egress;
+    synchronized(this){
+      stopping.set(true);accepting.set(false);readyProof.set(null);
+      egress=accountModelEgress;accountModelEgress=null;
+    }
+    if(egress!=null)egress.close();
   }
   private void stopListener(){
     revokeReady();
@@ -513,6 +535,7 @@ final class HttpProcessTransport extends Process implements Closeable {
       accepting.set(false);readyProof.set(null);
     }
     try{
+    revokeReady();
     listened.countDown();stdinOpen.set(false);appCredit.revoke();
     for(LogSink sink:logs)sink.reader.wakeWriter();
     deadlines.shutdownNow();try{listener.close();}catch(IOException ignored){}

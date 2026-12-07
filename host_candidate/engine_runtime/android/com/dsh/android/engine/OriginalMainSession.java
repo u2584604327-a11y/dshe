@@ -37,6 +37,8 @@ final class OriginalMainSession implements AutoCloseable {
   private volatile P37RemoteProcess process;
   private HttpProcessTransport launchTransport;
   private OriginalAndroidWebLaunch launchOwner;
+  private OriginalAndroidWebLaunch accountModelOwner;
+  private OriginalAccountModelEgress accountModelEgress;
   private boolean transportOpened,handoffOffered;
   private volatile String failure="NONE";
   private volatile long resourceWireBytes;
@@ -194,6 +196,7 @@ final class OriginalMainSession implements AutoCloseable {
     if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("MAIN_TEST_BACKGROUND_REQUIRED");
     synchronized(this){
       if(!bindRequested.get()||closed.get()||owner==null||owner.engine!=receiver
+          ||(accountModelOwner!=null&&accountModelOwner!=owner)
           ||!childClaimed.compareAndSet(false,true))
         throw new IOException("MAIN_CHILD_CLAIM_DENIED");
       owner.claimFor(context);
@@ -231,14 +234,17 @@ final class OriginalMainSession implements AutoCloseable {
     if(closed.get()||!ownsChild(exact))throw new IOException("MAIN_TEST_SESSION_CLOSED");
     launchPhase=LaunchPhase.LOOPBACK_TRANSPORT;
     HttpProcessTransport transport=HttpProcessTransport.forOriginalWebLaunch(exact,session,epoch,launch.plan);
-    synchronized(this){
-      if(!closed.get()){
+    try{
+      synchronized(this){
+        if(closed.get())throw new IOException("MAIN_TEST_SESSION_CLOSED");
+        if(accountModelEgress!=null){
+          if(accountModelOwner!=launch)throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
+          transport.installAccountModelEgress(launch.plan,accountModelEgress);
+        }
         launchTransport=transport;
-        return transport;
       }
-    }
-    transport.close();
-    throw new IOException("MAIN_TEST_SESSION_CLOSED");
+      return transport;
+    }catch(IOException|RuntimeException denied){transport.close();throw denied;}
   }
   private void observeEarlyChildFailure(P37RemoteProcess exact){
     if(closed.get())return;
@@ -306,6 +312,25 @@ final class OriginalMainSession implements AutoCloseable {
   synchronized boolean ownsLaunch(OriginalAndroidWebLaunch owner,HttpProcessTransport transport){
     return !closed.get()&&launchOwner==owner&&launchTransport==transport&&ownsChild(process);
   }
+  /** A trusted original-host account provider can authorize one exact launch
+   * before Binder CLAIM. The returned handle only needs to be closed on revocation. */
+  java.io.Closeable authorizeAccountModel(OriginalAndroidWebLaunch owner,
+      OriginalAccountModelEgress.Credential credential)throws IOException {
+    if(!OriginalRuntimeSource.ORIGINAL_PACKAGE.equals(context.getPackageName())||owner==null
+        ||owner.engine!=receiver||!owner.unclaimedBy(context))
+      throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
+    requireReceiver();
+    OriginalAccountModelEgress egress=new OriginalAccountModelEgress(owner.plan,epoch,credential);
+    try{
+      synchronized(this){
+        if(closed.get()||childClaimed.get()||accountModelOwner!=null||!owner.unclaimedBy(context))
+          throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
+        accountModelOwner=owner;
+        accountModelEgress=egress;
+      }
+      return egress::close;
+    }catch(IOException|RuntimeException denied){egress.close();throw denied;}
+  }
   synchronized boolean reserveHandoff(OriginalAndroidWebLaunch owner,P37RemoteProcess exact){
     if(closed.get()||handoffOffered||!ownsChild(exact)||launchOwner!=owner)return false;
     handoffOffered=true;
@@ -362,11 +387,16 @@ final class OriginalMainSession implements AutoCloseable {
   private void reject(String fixed){if(!closed.get())failure=fixed;started.completeExceptionally(new IOException("MAIN_TEST_SESSION_DENIED"));close();}
   @Override public void close(){
     HttpProcessTransport active;
+    OriginalAccountModelEgress account;
     synchronized(this){
       if(!closed.compareAndSet(false,true))return;
       active=launchTransport;
+      account=accountModelEgress;
+      accountModelEgress=null;
+      accountModelOwner=null;
     }
     if(active!=null)active.revokeReady();
+    if(account!=null)account.close();
     terminalObserved.countDown();
     connected.completeExceptionally(new IOException("MAIN_TEST_SESSION_CLOSED"));
     httpAcknowledged.completeExceptionally(new IOException("MAIN_TEST_SESSION_CLOSED"));

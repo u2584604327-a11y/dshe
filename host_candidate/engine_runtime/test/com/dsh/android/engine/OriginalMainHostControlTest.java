@@ -80,7 +80,11 @@ public final class OriginalMainHostControlTest {
  }
  static final class Activation implements AutoCloseable{
   final HttpProcessTransport process;final Process actual;final OriginalMainStartup startup;String cookie;int port;
+  final OriginalWebLaunch launch;
+  final long epoch=System.nanoTime();
+  OriginalAccountModelEgress.Exchange pendingModel;
   Activation(String[] args,Path root,OriginalWebLaunch launch,int generation)throws Exception{
+   this.launch=launch;
    Path executable=Paths.get(args[3],"libdshnode_p21_exec.so"),nativeFile=Paths.get(args[3],"libdsh_original_require_builtin.so");
    ProcessBuilder builder=new ProcessBuilder(args[0],"--expose-internals","--no-warnings","--permission","--allow-fs-read="+args[1],"--allow-fs-read="+nativeFile,"--allow-fs-read=/dsh-runtime","--allow-fs-read=/dsh-home",args[1],executable.toString(),Integer.toString(generation));
    builder.directory(new File("/"));builder.environment().clear();builder.environment().put("HOME","/dsh-home");builder.environment().put("DSH_HOME","/dsh-home");
@@ -97,7 +101,7 @@ public final class OriginalMainHostControlTest {
      deniedStore(()->bound.requireLaunch(foreign),"STORE_LAUNCH_OWNER");
     }
     try(InputStream resource=Files.newInputStream(Paths.get(args[2]))){byte[] block=new byte[65536];int n;while((n=resource.read(block))!=-1)actual.getOutputStream().write(block,0,n);actual.getOutputStream().flush();}
-    owned=HttpProcessTransport.forOriginalWebLaunch(actual,ProfileSnapshotWireTest.OWNER,System.nanoTime(),launch);process=owned;
+    owned=HttpProcessTransport.forOriginalWebLaunch(actual,ProfileSnapshotWireTest.OWNER,epoch,launch);process=owned;
     deniedStore(launch::takeStore,"MAIN_LAUNCH_STORE_UNAVAILABLE");
     yes(process.getErrorStream().read()==-1,"original_main_engine_merged_stderr_contract");
     startup=OriginalMainStartup.await(process);port=startup.port();
@@ -116,7 +120,14 @@ public final class OriginalMainHostControlTest {
    try{cookie=startup.verifyForReady();}
    finally{CookieHandler.setDefault(previous);}
   }
-  public void close()throws Exception{process.destroy();deniedReady(process,startup.privateUrl());yes(process.waitFor(8,TimeUnit.SECONDS),"original_main_actual_shutdown_deadline");yes(process.exitValue()==0,"original_main_actual_shutdown_exit0");process.close();yes(process.awaitClosed(5,TimeUnit.SECONDS),"original_main_owner_disposed");yes(process.failure().equals("NONE/NONE"),"original_main_transport_clean_"+process.failure());}
+  public void close()throws Exception{
+   process.destroy();deniedReady(process,startup.privateUrl());
+   if(pendingModel!=null)deniedStore(pendingModel::start,"MODEL_EXCHANGE_USED_OR_CANCELLED");
+   yes(process.waitFor(8,TimeUnit.SECONDS),"original_main_actual_shutdown_deadline");
+   yes(process.exitValue()==0,"original_main_actual_shutdown_exit0");
+   process.close();yes(process.awaitClosed(5,TimeUnit.SECONDS),"original_main_owner_disposed");
+   yes(process.failure().equals("NONE/NONE"),"original_main_transport_clean_"+process.failure());
+  }
  }
  private static OriginalClientPlugin readPlugin(OriginalClientPlugin.Kind kind,String filename)throws IOException{
   byte[] archive=Files.readAllBytes(Paths.get(filename));
@@ -156,10 +167,23 @@ public final class OriginalMainHostControlTest {
     }
     if(generation==1)a.startup.verifyRetiredCredentials(oldToken,oldCookie);
     String ownUrl=a.startup.privateUrl(),announcement="dsh web: "+ownUrl;
+    if(generation==0){
+     try(OriginalAccountModelEgress foreign=new OriginalAccountModelEgress(a.launch,a.epoch+1,()->"local-owner-fixture")){
+      deniedStore(()->a.process.installAccountModelEgress(a.launch,foreign),"MODEL_LAUNCH_SCOPE_REQUIRED");
+     }
+     OriginalAccountModelEgress exact=new OriginalAccountModelEgress(a.launch,a.epoch,()->"local-owner-fixture",
+         exchange->{throw new AssertionError("owner_lifecycle_control_must_not_dial");});
+     a.process.installAccountModelEgress(a.launch,exact);
+     deniedStore(()->a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,new byte[0]),
+         "MODEL_LAUNCH_SCOPE_REQUIRED");
+    }
     deniedReady(a.process,ownUrl);
     yes(!OriginalMainStartup.permitsVerifiedAnnouncement(a.process,announcement),"stdout_before_http_proof_not_ready");
     yes(a.process.getInputStream().read()==-1,"raw_startup_line_not_exposed_before_proof");
     a.login();OriginalMainStartup.requireVerifiedReady(a.process,ownUrl);
+    if(generation==0)a.pendingModel=a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,new byte[0]);
+    else deniedStore(()->a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,new byte[0]),
+        "MODEL_LAUNCH_SCOPE_REQUIRED");
     Reply status=request(port,"/api/dsh-android/privileged",a.cookie,"{}");
     yes(status.status==403&&status.body.length==0,"isolated_mobile_privilege_post_denied");
     yes(OriginalMainStartup.permitsVerifiedAnnouncement(a.process,announcement),"verified_http_announcement_accepted");
@@ -195,6 +219,7 @@ public final class OriginalMainHostControlTest {
    System.out.println("ORIGINAL_MAIN_BROWSER_AND_MOBILE_SIGNED_CLIENTS_AND_PRIVILEGE_FENCE=PASS_HOST");
    System.out.println("ORIGINAL_MAIN_OWNED_READY_PROOF_FOREIGN_CHANGED_RETIRED_AND_STOPPED=PASS_HOST");
    System.out.println("ORIGINAL_MAIN_STORE_LAUNCH_SCOPE_AND_REPLAY=PASS_HOST");
+   System.out.println("ORIGINAL_ACCOUNT_MODEL_EGRESS_READY_SCOPE_AND_STOP_REVOKE=PASS_HOST");
    System.out.println("ORIGINAL_ARM64_BINDING_ANDROID_ENGINE_COROUTINE_MODEL_AND_READY=NOT_ATTESTED");
   }finally{ProfileSnapshotWireTest.clean(root);}
  }

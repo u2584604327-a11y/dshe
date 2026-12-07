@@ -170,4 +170,5 @@ for ((i=0;i<45;i++));do
 done
 grep -E '^ORIGINAL_HOST_[A-Z_]+=[A-Z0-9_]+$' "$report" || true
 grep -Fxq ORIGINAL_HOST_FOREIGN_ENGINE_RECEIVER=DENY "$report"
+grep -Fxq ORIGINAL_HOST_TEST_PACKAGE_MODEL_SCOPE=DENY "$report"
 grep -Fxq ORIGINAL_HOST_PRIVATE_BIND_NO_UNOWNED_CHILD=PASS_EMULATOR "$report"

@@ -107,6 +107,10 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         plan.requireStore();
     }
 
+    synchronized boolean unclaimedBy(Context application) {
+        return this.application == application && !claimed && !closed;
+    }
+
     @Override public void close() throws IOException {
         synchronized (this) {
             closed = true;

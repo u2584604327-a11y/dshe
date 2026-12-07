@@ -8,6 +8,7 @@ import android.util.Log;
 
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.nio.file.Path;
 
 /** Disposable Android 35 binding check without runtime assets or private user data. */
 public final class OriginalMainBindingProbe extends Activity {
@@ -35,6 +36,19 @@ public final class OriginalMainBindingProbe extends Activity {
             }
             Log.i(TAG, "ORIGINAL_HOST_FOREIGN_ENGINE_RECEIVER=DENY");
             try (OriginalMainSession session = new OriginalMainSession(this, engine, null)) {
+                Constructor<OriginalAndroidWebLaunch> launchConstructor = OriginalAndroidWebLaunch.class
+                        .getDeclaredConstructor(Object.class, ProcessBuilder.class, OriginalWebLaunch.class,
+                                Context.class, Path.class);
+                launchConstructor.setAccessible(true);
+                // Match this real TEST host and receiver without launching or opening a store.
+                OriginalAndroidWebLaunch launch = launchConstructor.newInstance(engine, null, null, getApplicationContext(), null);
+                try {
+                    session.authorizeAccountModel(launch, () -> { throw new IOException("UNAUTHORIZED_CREDENTIAL_ACCESS"); });
+                    throw new IOException("TEST_PACKAGE_MODEL_SCOPE_ACCEPTED");
+                } catch (IOException denied) {
+                    if (!"MODEL_ORIGINAL_LAUNCH_REQUIRED".equals(denied.getMessage())) throw denied;
+                }
+                Log.i(TAG, "ORIGINAL_HOST_TEST_PACKAGE_MODEL_SCOPE=DENY");
                 session.bind();
                 session.awaitUnclaimedBinding();
                 try {

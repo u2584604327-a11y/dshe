@@ -1,0 +1,257 @@
+package com.dsh.android.engine;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.security.KeyStore;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManagerFactory;
+
+/** Real TLS connections to a disposable local service; no model or live account. */
+public final class OriginalAccountModelEgressTest {
+    private static final Object OWNER = new Object();
+    private static final long GENERATION = 19;
+    private static final byte[] EMPTY = new byte[0];
+    private static final String FIXTURE_TOKEN = "tls-fixture-ownership";
+    private static int checks;
+
+    @FunctionalInterface interface Action { void run() throws Exception; }
+    @FunctionalInterface interface Handler { void handle(SSLSocket server) throws Exception; }
+
+    private static void yes(boolean pass, String message) {
+        checks++;
+        if (!pass) throw new AssertionError(message);
+    }
+
+    private static void denied(String code, Action action) throws Exception {
+        try { action.run(); }
+        catch (IOException expected) { yes(code.equals(expected.getMessage()), "unexpected_denial_" + code); return; }
+        throw new AssertionError("accepted_" + code);
+    }
+
+    private static void write(Socket socket, String string) throws IOException {
+        OutputStream stream = socket.getOutputStream();
+        stream.write(string.getBytes(StandardCharsets.US_ASCII));
+        stream.flush();
+    }
+
+    private static String take(InputStream input, int length) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        for (int i = 0; i < length; i++) {
+            int value = input.read();
+            if (value < 0) throw new IOException("fixture_body_truncated");
+            bytes.write(value);
+        }
+        return bytes.toString("US-ASCII");
+    }
+
+    private static String request(SSLSocket socket) throws Exception {
+        ByteArrayOutputStream received = new ByteArrayOutputStream();
+        InputStream input = socket.getInputStream();
+        int tail = 0;
+        while (received.size() < 2048) {
+            int b = input.read();
+            if (b < 0) throw new IOException("fixture_request_truncated");
+            received.write(b);
+            tail = tail << 8 | b;
+            if (tail == 0x0d0a0d0a) break;
+        }
+        return received.toString("US-ASCII");
+    }
+
+    private static void withTls(SSLContext tls, ExecutorService tasks, Handler server,
+            java.util.function.Function<OriginalAccountModelEgress.Connector, Action> client) throws Exception {
+        withTls(tls, tls.getSocketFactory(), tasks, server, client);
+    }
+
+    private static void withTls(SSLContext tls, SSLSocketFactory clientTrust, ExecutorService tasks, Handler server,
+            java.util.function.Function<OriginalAccountModelEgress.Connector, Action> client) throws Exception {
+        try (SSLServerSocket listen = (SSLServerSocket) tls.getServerSocketFactory()
+                .createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            listen.setSoTimeout(2500);
+            Future<?> done = tasks.submit(() -> {
+                try (SSLSocket peer = (SSLSocket) listen.accept()) {
+                    peer.setSoTimeout(4000);
+                    server.handle(peer);
+                }
+                return null;
+            });
+            client.apply(exchange -> {
+                Socket raw = new Socket();
+                exchange.ownConnection(raw);
+                raw.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), listen.getLocalPort()), 2000);
+                return OriginalAccountModelEgress.authenticateTls(exchange, raw, clientTrust);
+            }).run();
+            done.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static OriginalAccountModelEgress.Exchange begin(OriginalAccountModelEgress egress,
+            OriginalAccountModelEgress.Operation operation, byte[] body) throws IOException {
+        return egress.begin(OWNER, GENERATION, operation, body);
+    }
+
+    public static void main(String[] args) throws Exception {
+        char[] password = "disposable-egress-fixture".toCharArray();
+        KeyStore keys = KeyStore.getInstance("PKCS12");
+        try (InputStream file = Files.newInputStream(Paths.get(args[0]))) { keys.load(file, password); }
+        KeyManagerFactory keyManager = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keyManager.init(keys, password);
+        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(keys);
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(keyManager.getKeyManagers(), trust.getTrustManagers(), null);
+        java.util.Arrays.fill(password, '\0');
+
+        AtomicReference<String> credential = new AtomicReference<>(FIXTURE_TOKEN);
+        AtomicInteger dialed = new AtomicInteger();
+        OriginalAccountModelEgress.Connector blockedDialer = exchange -> {
+            dialed.incrementAndGet();
+            throw new IOException("sensitive-backend-detail-must-be-suppressed");
+        };
+        for (String address : new String[]{"localhost", "0.0.0.0", "127.0.0.10", "100.64.0.8", "169.254.169.254",
+                "10.0.1.1", "172.16.1.2", "192.168.0.1", "192.0.2.9", "::1", "::ffff:127.0.0.1", "64:ff9b::1",
+                "fc00::1", "fe80::1", "2001:db8::1", "2002::1"}) {
+            yes(!OriginalAccountModelEgress.publicAddress(InetAddress.getByName(address)), "address_scope");
+        }
+        yes(OriginalAccountModelEgress.publicAddress(InetAddress.getByName("1.1.1.1")), "public_ipv4");
+        yes(OriginalAccountModelEgress.publicAddress(InetAddress.getByName("2606:4700::1111")), "public_ipv6");
+        try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, credential::get, blockedDialer)) {
+            denied("MODEL_SCOPE_REVOKED_OR_FOREIGN", () -> egress.begin(new Object(), GENERATION, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
+            denied("MODEL_SCOPE_REVOKED_OR_FOREIGN", () -> egress.begin(OWNER, GENERATION - 1, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
+            denied("MODEL_REQUEST_BOUND", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, new byte[1]));
+            denied("MODEL_REQUEST_BOUND", () -> begin(egress, OriginalAccountModelEgress.Operation.MESSAGES, new byte[8*1024*1024+1]));
+            credential.set("new-generation-credential");
+            denied("MODEL_ACCOUNT_GRANT_CHANGED", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+            credential.set("bad\r\ninjected: value");
+            denied("MODEL_ACCOUNT_GRANT_REQUIRED", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+            yes(dialed.get() == 0, "no_network_before_authorization");
+            credential.set(FIXTURE_TOKEN);
+            denied("MODEL_TRANSPORT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+            try (OriginalAccountModelEgress.Exchange one = begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY);
+                    OriginalAccountModelEgress.Exchange two = begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY)) {
+                denied("MODEL_RATE_LIMIT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
+            }
+            for (int i = 0; i < 19; i++) begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).close();
+            denied("MODEL_RATE_LIMIT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
+        }
+
+        ExecutorService tasks = Executors.newCachedThreadPool();
+        try {
+            CountDownLatch allowSecond = new CountDownLatch(1);
+            String first = "data: first\n\n", second = "data: second\n\n";
+            withTls(tls, tasks, peer -> {
+                String headers = request(peer);
+                if (!headers.startsWith("POST /anthropic/v1/messages HTTP/1.1\r\n")
+                        || !headers.contains("Host: api.deepseek.com\r\n")
+                        || !headers.contains("x-dsh-auth-token: " + FIXTURE_TOKEN + "\r\n")
+                        || !headers.contains("anthropic-version: 2023-06-01\r\n")
+                        || !"{}".equals(take(peer.getInputStream(), 2))) throw new IOException("fixture_message_request");
+                write(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        + Integer.toHexString(first.length()) + "\r\n" + first + "\r\n");
+                if (!allowSecond.await(3, TimeUnit.SECONDS)) throw new IOException("fixture_stream_buffered");
+                write(peer, Integer.toHexString(second.length()) + "\r\n" + second + "\r\n0\r\n\r\n");
+            }, connector -> () -> {
+                try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, credential::get, connector);
+                        OriginalAccountModelEgress.Exchange exchange = begin(egress, OriginalAccountModelEgress.Operation.MESSAGES,
+                                "{}".getBytes(StandardCharsets.US_ASCII))) {
+                    OriginalAccountModelEgress.Response response = exchange.start();
+                    yes(response.status == 200 && response.body == exchange, "real_tls_messages");
+                    yes(first.equals(take(response.body, first.length())), "first_segment_arrives_before_second");
+                    allowSecond.countDown();
+                    yes(second.equals(take(response.body, second.length())) && response.body.read() == -1, "second_segment_and_clean_end");
+                    denied("MODEL_EXCHANGE_USED_OR_CANCELLED", exchange::start);
+                }
+            });
+
+            withTls(tls, tasks, peer -> {
+                if (!request(peer).startsWith("GET /models HTTP/1.1\r\n")) throw new IOException("fixture_catalog_request");
+                write(peer, "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1/\r\nContent-Length: 0\r\n\r\n");
+            }, connector -> () -> {
+                try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, credential::get, connector)) {
+                    denied("MODEL_REDIRECT_DENIED", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+                }
+            });
+
+            withTls(tls, tasks, peer -> {
+                peer.startHandshake();
+                if (peer.getInputStream().read() != -1) throw new IOException("changed_grant_sent_request_bytes");
+            }, connector -> () -> {
+                try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, credential::get,
+                        exchange -> {
+                            Socket verified = connector.connect(exchange);
+                            credential.set("rotated-while-connecting");
+                            return verified;
+                        })) {
+                    denied("MODEL_ACCOUNT_GRANT_CHANGED", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+                } finally { credential.set(FIXTURE_TOKEN); }
+            });
+
+            withTls(tls, tasks, peer -> {
+                request(peer);
+                write(peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{}");
+            }, connector -> () -> {
+                try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, credential::get, connector);
+                        OriginalAccountModelEgress.Exchange exchange = begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY)) {
+                    OriginalAccountModelEgress.Response response = exchange.start();
+                    yes(response.status == 200 && "{}".equals(take(response.body, 2)), "catalog_tls_reply");
+                    denied("MODEL_RESPONSE_PROTOCOL", () -> response.body.read());
+                }
+            });
+
+            CountDownLatch reading = new CountDownLatch(1);
+            withTls(tls, tasks, peer -> {
+                request(peer);
+                write(peer, "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 7\r\nRequest-Id: disposable\r\nContent-Length: 200\r\n\r\n{");
+                if (!reading.await(3, TimeUnit.SECONDS)) throw new IOException("fixture_no_cancellation");
+                if (peer.getInputStream().read() != -1) throw new IOException("fixture_socket_remains_open");
+            }, connector -> () -> {
+                try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, credential::get, connector);
+                        OriginalAccountModelEgress.Exchange exchange = begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY)) {
+                    OriginalAccountModelEgress.Response response = exchange.start();
+                    yes(response.status == 429 && "7".equals(response.retryAfter) && "disposable".equals(response.requestId),
+                            "bounded_provider_error_metadata");
+                    yes(response.body.read() == '{', "real_error_body");
+                    Future<?> received = tasks.submit(() -> {
+                        reading.countDown();
+                        denied("MODEL_CANCELLED", () -> response.body.read());
+                        return null;
+                    });
+                    if (!reading.await(2, TimeUnit.SECONDS)) throw new AssertionError("fixture_no_read");
+                    egress.close();
+                    received.get(2, TimeUnit.SECONDS);
+                    denied("MODEL_SCOPE_REVOKED_OR_FOREIGN", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
+                }
+            });
+
+            withTls(tls, (SSLSocketFactory) SSLSocketFactory.getDefault(), tasks, peer -> {
+                try { peer.startHandshake(); }
+                catch (IOException expected) { return; }
+                throw new AssertionError("fixture_certificate_accepted_by_default_trust");
+            }, connector -> () -> {
+                try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, credential::get, connector)) {
+                    denied("MODEL_TRANSPORT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+                }
+            });
+        } finally { tasks.shutdownNow(); }
+        System.out.println("ORIGINAL_ACCOUNT_MODEL_TLS_SCOPE_STREAM_CANCEL_AND_NEGATIVES=PASS_HOST checks=" + checks);
+    }
+}
