@@ -21,9 +21,27 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2]) as sta
         out.writestr("classes2.dex", source.read("classes2.dex"))
 PYCODE
 python3 -B host_candidate/p50_original_arm64_node/verify_config_dex.py "$signed" "$DIR/owned-runtime.jar" --owner-bound "${@:3}"
-# Worker declaration for the original identity. Keep the ART input above
-# independent of this declaration until its production owner is connected.
+# Prepare the original identity's worker inputs separately from the ART jar.
+# Neither input is installable. The production owner remains a prerequisite.
 if test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 1; then
+    sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android 35 SDK is required}}"
+    tools="$sdk/build-tools/35.0.0"
+    stage="$DIR/original-worker"
+    mkdir "$stage" "$stage/classes" "$stage/dex"
     python3 -B host_candidate/engine_runtime/main_manifest.py stage-original-worker \
-        "$DIR/owned/AndroidManifest.xml" --output "$DIR/original-worker-manifest.xml"
+        "$DIR/owned/AndroidManifest.xml" --output "$stage/AndroidManifest.xml"
+    "$tools/aapt" package -f -M "$stage/AndroidManifest.xml" \
+        -I "$sdk/platforms/android-35/android.jar" -I "$signed" \
+        --min-sdk-version 26 --target-sdk-version 28 \
+        --version-code 139 --version-name 0.4.1 -F "$stage/manifest-only.zip"
+    unzip -p "$stage/manifest-only.zip" AndroidManifest.xml > "$stage/AndroidManifest.axml"
+    source_roots="$(printf '%s\n' host_candidate/*/src host_candidate/*/android | paste -sd:)"
+    javac --release 8 -cp "$sdk/platforms/android-35/android.jar" -sourcepath "$source_roots" \
+        -d "$stage/classes" \
+        host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainIsolatedService.java
+    jar cf "$stage/worker.jar" -C "$stage/classes" .
+    "$tools/d8" --min-api 26 --lib "$sdk/platforms/android-35/android.jar" \
+        --output "$stage/dex" "$stage/worker.jar"
+    test -s "$stage/AndroidManifest.axml" && test -s "$stage/dex/classes.dex"
+    echo ORIGINAL_WORKER_V139_AXML_AND_DEX=STAGED_UNSIGNED_INPUTS
 fi
