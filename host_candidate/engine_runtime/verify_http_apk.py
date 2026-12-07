@@ -76,10 +76,16 @@ def verify_owner_activation(view,methods):
           reference(session,'openLaunchTransport',transport,child,launch,store),
           reference(startup,'await',startup,transport),reference(startup,'verifyForReady',string),
           reference(startup,'requireVerifiedReady','V',process,string),
-          reference(session,'ownsLaunch','Z',launch,transport),reference(transport,'hasCurrentReadyProof','Z'),
-          reference(session,'confirmHttpVerified','V',launch,transport))
+          reference(session,'confirmHttpVerified','V',launch,transport),
+          reference(session,'ownsLaunch','Z',launch,transport),reference(transport,'hasCurrentReadyProof','Z'))
     calls(session,'confirmHttpVerified',reference(session,'ownsLaunch','Z',launch,transport),
-          reference(transport,'hasCurrentReadyProof','Z'),reference(session,'sendControl','V','I'))
+          reference(transport,'hasCurrentReadyProof','Z'),reference(session,'sendControl','V','I'),
+          reference('Ljava/util/concurrent/CompletableFuture;','get','Ljava/lang/Object;',
+                    'J','Ljava/util/concurrent/TimeUnit;'))
+    calls(session,'acceptHttpAcknowledgment',
+          reference('Lcom/dsh/android/p68/P68AndroidBinderIntake;','isolatedUid','I'),
+          reference(child,'matchesBoundIdentity','Z','I',string),
+          reference('Ljava/util/concurrent/CompletableFuture;','complete','Z','Ljava/lang/Object;'))
     calls(session,'openLaunchTransport',reference(session,'ownsReservation','Z',launch,child),
           reference(session,'transferResources','V',child),reference(session,'ownsChild','Z',child),
           reference(transport,'forOriginalWebLaunch',transport,process,string,'J',plan,store))
@@ -171,6 +177,17 @@ def main():
         if args.owner_bound:
             require((b'Lcom/dsh/android/p50/P50OriginalNodeFixedChild;',b'confirmWebMainHttpVerified',(),b'Z')
                     in refs,'MAIN_TEST_HTTP_LIFETIME_WORKER_CONTROL')
+            production_factory=(b'Lcom/dsh/android/p50/P50OriginalNodeFixedChild;',b'originalWebMain',
+                (b'Landroid/content/Context;',b'Landroid/os/Messenger;',b'Ljava/lang/String;',
+                 b'Lcom/dsh/android/p68/P68AndroidBinderIntake$WorkerPipes;'),
+                b'Lcom/dsh/android/p50/P50OriginalNodeFixedChild;')
+            require(production_factory in refs,'ORIGINAL_WEB_MAIN_WORKER_FACTORY_MISSING')
+            require_call_order(method_references(view,methods,worker,'originalWebMain'),
+                [(b'Landroid/os/Process;',b'isIsolated'),
+                 (b'Landroid/content/pm/PackageManager;',b'getPackageArchiveInfo'),
+                 (b'Landroid/content/pm/SigningInfo;',b'getApkContentsSigners'),
+                 (worker.encode(),b'sha256Certificate'),(worker.encode(),b'<init>')],
+                'ORIGINAL_WEB_MAIN_WORKER_SIGNER_BEFORE_CONSTRUCTION')
     with tempfile.TemporaryDirectory(prefix='http-apk-negative-') as folder:
         negative=Path(folder)/'negative.apk'
         def denied(path,explicit,expected):

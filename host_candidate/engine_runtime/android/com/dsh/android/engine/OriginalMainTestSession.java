@@ -22,9 +22,10 @@ final class OriginalMainTestSession implements AutoCloseable {
   private final AtomicBoolean closed=new AtomicBoolean();
   private final AtomicBoolean bindRequested=new AtomicBoolean(),childClaimed=new AtomicBoolean();
   private final CompletableFuture<P37RemoteProcess> started=new CompletableFuture<>();
+  private final CompletableFuture<Void> httpAcknowledged=new CompletableFuture<>();
   private final CountDownLatch terminalObserved=new CountDownLatch(1);
   final String session;final long epoch=SystemClock.elapsedRealtimeNanos();
-  private long requestSequence=1;private boolean bound,linked,handedOut;
+  private long requestSequence=1,pendingHttpSequence;private boolean bound,linked,handedOut;
   private volatile Messenger worker;
   private volatile P68AndroidBinderIntake.HostPipes pipes;
   private P68AndroidBinderIntake intake;
@@ -43,6 +44,10 @@ final class OriginalMainTestSession implements AutoCloseable {
     @Override public void handleMessage(Message message){
       if(closed.get()||intake==null)return;
       try{
+        if(message.what==OriginalMainIsolatedService.WEB_MAIN_HTTP_ACK){
+          acceptHttpAcknowledgment(message);
+          return;
+        }
         P68AndroidBinderIntake.Result result=intake.accept(message);
         if(result==P68AndroidBinderIntake.Result.REJECTED){reject("WORKER_PROTOCOL");return;}
         if(result==P68AndroidBinderIntake.Result.FAIL){
@@ -58,6 +63,7 @@ final class OriginalMainTestSession implements AutoCloseable {
             workerStdinTermination=P68AndroidBinderIntake.WorkerPipes.stdinTerminationName(message.arg1);
           }
           terminalObserved.countDown();
+          httpAcknowledged.completeExceptionally(new IOException("MAIN_OWNER_CHILD_EXITED"));
           return;
         }
         if(result!=P68AndroidBinderIntake.Result.CHILD_STARTED)return;
@@ -229,19 +235,51 @@ final class OriginalMainTestSession implements AutoCloseable {
     handoffOffered=true;
     return true;
   }
-  synchronized void confirmHttpVerified(OriginalAndroidWebLaunch owner,HttpProcessTransport transport)
-      throws IOException {
-    if(!ownsLaunch(owner,transport)||!transport.hasCurrentReadyProof()||worker==null)
-      throw new IOException("MAIN_OWNER_READY_CONTROL_DENIED");
-    try{sendControl(P50OriginalNodeFixedChild.WEB_MAIN_HTTP_VERIFIED);}
-    catch(RemoteException lost){throw new IOException("MAIN_OWNER_READY_CONTROL_LOST");}
+  private synchronized void acceptHttpAcknowledgment(Message message) {
+    if(closed.get()||pendingHttpSequence==0||!ownsChild(process)
+        ||message.sendingUid!=intake.isolatedUid()
+        ||!process.matchesBoundIdentity(message.sendingUid,session))return;
+    Bundle receipt=message.getData();
+    if(receipt.size()!=3||!session.equals(receipt.getString("session"))
+        ||epoch!=receipt.getLong("epoch")
+        ||pendingHttpSequence!=receipt.getLong("request_seq"))return;
+    pendingHttpSequence=0;
+    httpAcknowledged.complete(null);
+  }
+  void confirmHttpVerified(OriginalAndroidWebLaunch owner,HttpProcessTransport transport)
+      throws IOException,InterruptedException {
+    synchronized(this){
+      if(!ownsLaunch(owner,transport)||!transport.hasCurrentReadyProof()||worker==null
+          ||pendingHttpSequence!=0||httpAcknowledged.isDone())
+        throw new IOException("MAIN_OWNER_READY_CONTROL_DENIED");
+      pendingHttpSequence=requestSequence+1;
+      try{sendControl(P50OriginalNodeFixedChild.WEB_MAIN_HTTP_VERIFIED);}
+      catch(RemoteException lost){throw new IOException("MAIN_OWNER_READY_CONTROL_LOST");}
+    }
+    try{httpAcknowledged.get(5,TimeUnit.SECONDS);}
+    catch(ExecutionException|TimeoutException denied){throw new IOException("MAIN_OWNER_READY_ACK_UNAVAILABLE");}
   }
   private synchronized void control(int kind){
     if(worker==null)return;
+    pendingHttpSequence=0;
+    httpAcknowledged.completeExceptionally(new IOException("MAIN_OWNER_CHILD_STOPPED"));
     try{sendControl(kind);}catch(RemoteException ignored){}
   }
+  synchronized void sendRejectedStopControlsForTest()throws IOException{
+    if(closed.get()||worker==null||requestSequence!=1||!ownsChild(process))
+      throw new IOException("MAIN_TEST_NEGATIVE_CONTROLS_UNAVAILABLE");
+    String wrongSession=(session.charAt(0)=='0'?"1":"0")+session.substring(1);
+    try{
+      sendControl(P48FixedIsolatedChild.STOP,wrongSession,epoch,2);
+      sendControl(P48FixedIsolatedChild.STOP,session,epoch-1,2);
+      sendControl(P48FixedIsolatedChild.STOP,session,epoch,1);
+    }catch(RemoteException lost){throw new IOException("MAIN_TEST_NEGATIVE_CONTROL_TRANSPORT");}
+  }
   private void sendControl(int kind)throws RemoteException{
-    Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",++requestSequence);
+    sendControl(kind,session,epoch,++requestSequence);
+  }
+  private void sendControl(int kind,String session,long epoch,long sequence)throws RemoteException{
+    Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",sequence);
     Message request=Message.obtain(null,kind);request.setData(data);worker.send(request);
   }
   private void reject(String fixed){if(!closed.get())failure=fixed;started.completeExceptionally(new IOException("MAIN_TEST_SESSION_DENIED"));close();}
@@ -253,6 +291,7 @@ final class OriginalMainTestSession implements AutoCloseable {
     }
     if(active!=null)active.revokeReady();
     terminalObserved.countDown();
+    httpAcknowledged.completeExceptionally(new IOException("MAIN_TEST_SESSION_CLOSED"));
     started.completeExceptionally(new IOException("MAIN_TEST_SESSION_CLOSED"));
     if(process!=null&&process.isAlive())process.destroyForcibly();
     if(pipes!=null)pipes.close();

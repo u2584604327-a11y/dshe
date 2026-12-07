@@ -2,7 +2,10 @@ package com.dsh.android.p50;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
@@ -38,6 +41,9 @@ import org.json.JSONObject;
  */
 public final class P50OriginalNodeFixedChild {
   public static final int WEB_MAIN_HTTP_VERIFIED = 490;
+  private static final String ORIGINAL_PACKAGE="com.dsh.android";
+  private static final String ORIGINAL_CERTIFICATE=
+      "90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8";
   private static final String NODE="libdshnode_p21_exec.so";
   private static final String APK_SHA=
       "3ca56655d79afc57431636e340823e7071bc830615ca615c485b0b9a30b6e3e5";
@@ -107,6 +113,44 @@ public final class P50OriginalNodeFixedChild {
     result.webMainTest=true;return result;
   }
 
+  /** Same-package worker entry. The original app must provide its own authorized host lease. */
+  public static P50OriginalNodeFixedChild originalWebMain(Context context,
+      Messenger authenticatedHost,String session,WorkerPipes pipes) throws IOException {
+    if(context==null||pipes==null||!Process.isIsolated()||Build.VERSION.SDK_INT<35
+        ||!ORIGINAL_PACKAGE.equals(context.getPackageName()))
+      throw new SecurityException("P50_ORIGINAL_MAIN_WORKER_REQUIRED");
+    ApplicationInfo app=context.getApplicationInfo();
+    if(app==null||app.uid<=0||app.uid==Process.myUid()||app.sourceDir==null
+        ||!new File(app.sourceDir).isAbsolute()
+        ||(app.splitSourceDirs!=null&&app.splitSourceDirs.length!=0))
+      throw new SecurityException("P50_ORIGINAL_MAIN_BASE_APK_REQUIRED");
+    // The archive path comes from the framework, not the Binder payload.
+    // The isolated process cannot use a caller's package lookup as authority.
+    PackageInfo apk=context.getPackageManager().getPackageArchiveInfo(
+        app.sourceDir,PackageManager.GET_SIGNING_CERTIFICATES);
+    if(apk==null||!ORIGINAL_PACKAGE.equals(apk.packageName)||apk.getLongVersionCode()!=139
+        ||apk.signingInfo==null||apk.signingInfo.hasMultipleSigners())
+      throw new SecurityException("P50_ORIGINAL_MAIN_APK_IDENTITY");
+    Signature[] signers=apk.signingInfo.getApkContentsSigners();
+    if(signers==null||signers.length!=1||signers[0]==null
+        ||!ORIGINAL_CERTIFICATE.equals(sha256Certificate(signers[0])))
+      throw new SecurityException("P50_ORIGINAL_MAIN_SIGNER");
+    P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
+    result.modulePipes=pipes;result.httpServices=true;result.webMainTest=true;
+    return result;
+  }
+
+  private static String sha256Certificate(Signature certificate) throws IOException {
+    try{
+      byte[] bytes=MessageDigest.getInstance("SHA-256").digest(certificate.toByteArray());
+      StringBuilder hex=new StringBuilder(64);
+      for(byte value:bytes)hex.append(String.format(Locale.ROOT,"%02x",value&255));
+      return hex.toString();
+    }catch(java.security.NoSuchAlgorithmException unavailable){
+      throw new IOException("P50_SIGNER_SHA256_UNAVAILABLE",unavailable);
+    }
+  }
+
   public P50OriginalNodeFixedChild(Context context, Messenger host, String session) {
     if(context==null || host==null || session==null ||
        !session.matches("[0-9a-f]{64}") || !Process.isIsolated())
@@ -121,13 +165,13 @@ public final class P50OriginalNodeFixedChild {
     t.setDaemon(true);t.start();
   }
   public void stop(boolean force){
-    aborted=true;
-    java.lang.Process p=child;
+    final java.lang.Process p;
+    synchronized(this){aborted=true;p=child;}
     if(p!=null){if(force)p.destroyForcibly();else p.destroy();}
     if(modulePipes!=null)modulePipes.close();
   }
   /** Invoked only by the isolated service after its authenticated control check. */
-  public boolean confirmWebMainHttpVerified() {
+  public synchronized boolean confirmWebMainHttpVerified() {
     MainStartupDeadline startup=mainStartup;
     return !aborted && startup!=null && startup.confirm();
   }

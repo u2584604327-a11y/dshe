@@ -5,18 +5,21 @@ import com.dsh.android.p50.P50OriginalNodeFixedChild;
 import com.dsh.android.p68.P68AndroidBinderIntake.WorkerPipes;
 import java.io.IOException;
 
-/** A single fixed original web-main test lease. Nonexported, isolated, no original
- * DSH context/data or arbitrary argv/path. Not a production registration. */
+/** One fixed web-main lease in a private isolated process. */
 public final class OriginalMainIsolatedService extends Service {
+  static final int WEB_MAIN_HTTP_ACK = 491;
   private boolean used,stopping;private int hostUid;private String session;private long epoch,requestSeq;
+  private Messenger host;
   private P50OriginalNodeFixedChild child;
   private final Messenger inbox=new Messenger(new Handler(Looper.getMainLooper()){
     @Override public void handleMessage(Message message){
-      if(message.sendingUid!=hostUid||!android.os.Process.isIsolated()||
-          !"com.dsh.p51.networkprobe".equals(getPackageName()))return;
+      boolean testPackage="com.dsh.p51.networkprobe".equals(getPackageName());
+      if(message.sendingUid!=hostUid||!android.os.Process.isIsolated()
+          ||(!testPackage&&!"com.dsh.android".equals(getPackageName())))return;
       Bundle data=message.getData();
       if(message.what==P48FixedIsolatedChild.START){
-        if(used){stopChild();return;}used=true;
+        if(used)return;
+        used=true;
         WorkerPipes pipes=null;
         try{
           String claimed=data.getString("session");long issued=data.getLong("issued_ms"),now=SystemClock.elapsedRealtime();
@@ -26,7 +29,10 @@ public final class OriginalMainIsolatedService extends Service {
             throw new SecurityException("HTTP_TEST_ONE_USE_LEASE");
           pipes=WorkerPipes.receive(data.getBundle("process_pipes"),message.sendingUid,hostUid);
           session=claimed;epoch=generation;requestSeq=1;
-          child=P50OriginalNodeFixedChild.originalWebMainTest(OriginalMainIsolatedService.this,message.replyTo,session,pipes);
+          host=message.replyTo;
+          child=testPackage
+              ?P50OriginalNodeFixedChild.originalWebMainTest(OriginalMainIsolatedService.this,host,session,pipes)
+              :P50OriginalNodeFixedChild.originalWebMain(OriginalMainIsolatedService.this,host,session,pipes);
           child.start();
         }catch(IOException|RuntimeException denied){if(pipes!=null)pipes.close();stopChild();}
         return;
@@ -36,7 +42,15 @@ public final class OriginalMainIsolatedService extends Service {
       if(message.what==P50OriginalNodeFixedChild.WEB_MAIN_HTTP_VERIFIED){
         if(stopping||child==null)return;
         requestSeq++;
-        child.confirmWebMainHttpVerified();
+        if(child.confirmWebMainHttpVerified()){
+          Bundle receipt=new Bundle();
+          receipt.putString("session",session);
+          receipt.putLong("epoch",epoch);
+          receipt.putLong("request_seq",requestSeq);
+          Message ack=Message.obtain(null,WEB_MAIN_HTTP_ACK);
+          ack.setData(receipt);
+          try{host.send(ack);}catch(RemoteException lost){stopChild();}
+        }
         return;
       }
       if(message.what!=P48FixedIsolatedChild.STOP&&message.what!=P48FixedIsolatedChild.KILL)return;

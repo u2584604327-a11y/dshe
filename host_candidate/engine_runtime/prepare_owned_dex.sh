@@ -21,3 +21,9 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2]) as sta
         out.writestr("classes2.dex", source.read("classes2.dex"))
 PYCODE
 python3 -B host_candidate/p50_original_arm64_node/verify_config_dex.py "$signed" "$DIR/owned-runtime.jar" --owner-bound "${@:3}"
+# Worker declaration for the original identity. Keep the ART input above
+# independent of this declaration until its production owner is connected.
+if test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 1; then
+    python3 -B host_candidate/engine_runtime/main_manifest.py stage-original-worker \
+        "$DIR/owned/AndroidManifest.xml" --output "$DIR/original-worker-manifest.xml"
+fi

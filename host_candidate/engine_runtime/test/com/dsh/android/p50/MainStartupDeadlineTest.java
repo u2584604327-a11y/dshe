@@ -20,6 +20,31 @@ public final class MainStartupDeadlineTest {
     require(child.waitFor(5, TimeUnit.SECONDS), "child cleanup");
   }
 
+  @FunctionalInterface
+  public interface Checkpoint {
+    void verify(int seconds) throws Exception;
+  }
+
+  /** Host control with the same 90-second policy and the caller's real HTTP checks. */
+  public static void verifyLongLifetime(Process child, Checkpoint checkpoint) throws Exception {
+    P50OriginalNodeFixedChild.MainStartupDeadline deadline =
+        new P50OriginalNodeFixedChild.MainStartupDeadline(child, TimeUnit.SECONDS.toNanos(90));
+    ExecutorService waiter = Executors.newSingleThreadExecutor();
+    Future<Boolean> exit = waiter.submit(deadline::awaitExit);
+    try {
+      require(deadline.confirm(), "HTTP-verified process receives the live lease");
+      long confirmedAt = System.nanoTime();
+      for (int seconds : new int[]{120, 180, 195}) {
+        long remaining = TimeUnit.SECONDS.toNanos(seconds) - (System.nanoTime() - confirmedAt);
+        if (remaining > 0) require(!child.waitFor(remaining, TimeUnit.NANOSECONDS), "long child exited early");
+        require(child.isAlive() && !exit.isDone(), "verified child remains alive without startup timeout");
+        checkpoint.verify(seconds);
+      }
+    } finally {
+      waiter.shutdownNow();
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     String node = args[0];
     Process unverified = waitingNode(node);

@@ -1,5 +1,6 @@
 package com.dsh.android.engine;
 import static com.dsh.android.engine.OriginalMainHttpChecks.*;
+import com.dsh.android.p50.MainStartupDeadlineTest;
 import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;import java.nio.file.*;import java.security.*;import java.util.*;import java.util.concurrent.*;
 /** Full original runCli, real HTTP/RPC/WebSocket and durable owner storage.
  * HOST ONLY: ARM64 dlopen is explicitly spied to host internal loader objects.
@@ -158,6 +159,13 @@ public final class OriginalMainHostControlTest {
     Reply rpc=request(port,"/api/workspace/create",a.cookie,json);String value=new String(rpc.body,StandardCharsets.UTF_8).replaceAll("\\s+","");
     yes(rpc.status==200&&value.contains("\"ok\":true")&&value.contains("\"created\":"+(generation==0))&&value.contains("/dsh-workspace"),"original_workspace_rpc_create_and_durable_restart");
     if(generation==1)verifySessionHistory(a.port,a.cookie);
+    if(generation==0&&args.length==8&&args[7].equals("--long-lifecycle")){
+     MainStartupDeadlineTest.verifyLongLifetime(a.actual,seconds->{
+      OriginalMainStartup.requireVerifiedReady(a.process,ownUrl);
+      verifyDefaultWorkspace(a.port,a.cookie);
+      System.out.println("ORIGINAL_MAIN_REAL_HTTP_AND_SAME_PROCESS_LIVE=PASS_HOST seconds="+seconds);
+     });
+    }
     workspaceStream(a.port,a.cookie);hostFence(a.port,a.cookie);oldCookie=a.cookie;oldToken=a.startup.privateTarget();oldUrl=ownUrl;
    }
    System.out.println("FULL_ORIGINAL_MAIN_HTTP_AUTH_FRONTEND_WORKSPACE_RPC_WS_AND_RESTART=PASS_HOST_INTERNALS_CONTROL checks="+checks);

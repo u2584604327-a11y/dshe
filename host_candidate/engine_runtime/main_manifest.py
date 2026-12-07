@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit full-original-main TEST ONLY identity over the strict network test."""
+"""Separate main TEST identity and narrowly staged original worker declaration."""
 import argparse
 import copy
 import xml.etree.ElementTree as ET
@@ -14,10 +14,34 @@ ACTIVITY='com.dsh.android.engine.OriginalMainProbeActivity'
 SERVICE='com.dsh.android.engine.OriginalMainIsolatedService'
 LABEL='DSH Original Main TEST'
 VERSION='original-main-storage-test-3'
+ORIGINAL_PACKAGE='com.dsh.android'
+ORIGINAL_APPLICATION='com.dsh.android.DshApplication'
+WORKER_PROCESS=':main_isolated'
+WORKER_ATTRIBUTES={A+'name':SERVICE,A+'process':WORKER_PROCESS,
+                   A+'exported':'false',A+'isolatedProcess':'true',
+                   A+'directBootAware':'false'}
 
 
 def require(value,code):
     if not value:raise RuntimeError('MAIN_TEST_MANIFEST_'+code)
+
+def original_worker_manifest(source):
+    root=ET.fromstring(source)
+    app=root.find('application')
+    require(root.tag=='manifest' and root.get('package')==ORIGINAL_PACKAGE
+            and A+'sharedUserId' not in root.attrib
+            and len(root.findall('application'))==1
+            and app.get(A+'name')==ORIGINAL_APPLICATION,'ORIGINAL_APPLICATION')
+    for component in app:
+        name=component.get(A+'name','')
+        if name.startswith('.'):
+            name=ORIGINAL_PACKAGE+name
+        elif '.' not in name:
+            name=ORIGINAL_PACKAGE+'.'+name
+        require(name!=SERVICE and component.get(A+'process') not in
+                (WORKER_PROCESS,ORIGINAL_PACKAGE+WORKER_PROCESS),'ORIGINAL_WORKER_COLLISION')
+    ET.SubElement(app,'service',WORKER_ATTRIBUTES)
+    return ET.tostring(root,encoding='utf-8',xml_declaration=True)
 
 
 def transform(source):
@@ -53,7 +77,15 @@ def verify_apk(path):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('mode',choices=['inject','verify']);parser.add_argument('target',type=Path)
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode',choices=['inject','verify','stage-original-worker'])
+    parser.add_argument('target',type=Path)
+    parser.add_argument('--output',type=Path)
     args=parser.parse_args()
     if args.mode=='inject':args.target.write_bytes(transform(args.target.read_bytes()))
-    else:verify_apk(args.target)
+    elif args.mode=='verify':verify_apk(args.target)
+    else:
+        if args.output is None:parser.error('--output is required to stage the original worker')
+        contents=original_worker_manifest(args.target.read_bytes())
+        with args.output.open('xb') as target:
+            target.write(contents)

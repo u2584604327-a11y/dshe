@@ -28,7 +28,7 @@ public final class OriginalMainProbeActivity extends Activity {
     report("MAIN_TEST_LONG_PRESS_COPY=YES");report("MAIN_TEST_DEVICE_PAGE_SIZE="+android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE));
     report("ORIGINAL_MAIN_ENGINE_START_COROUTINE=PENDING_TEST_OWNER");report("ORIGINAL_DSH_HTTP_READY=NOT_WIRED");
     Thread task=new Thread(this::verify,"original-main-fresh-owner-acceptance");task.setDaemon(true);task.start();
-    main.postDelayed(()->deny("DEADLINE_"+stage.get()),240000);
+    main.postDelayed(()->deny("DEADLINE_"+stage.get()),480000);
   }
   private void setStage(String value){stage.set(value);post("ORIGINAL_MAIN_TEST_STAGE="+value);}
   private void post(String value){main.post(()->report(value));}
@@ -55,6 +55,7 @@ public final class OriginalMainProbeActivity extends Activity {
             try{bound.awaitChild();throw new IllegalStateException("MAIN_CHILD_REPLAY_ACCEPTED");}
             catch(IOException denied){require("MAIN_CHILD_CLAIM_DENIED".equals(denied.getMessage()),"MAIN_CHILD_REPLAY_RESULT");}
             post("ORIGINAL_MAIN_CHILD_HANDOFF_REPLAY=DENY generation="+generation);
+            if(generation==0)bound.sendRejectedStopControlsForTest();
             if(closed.get())return;
             setStage("OWNER_BRIDGE_ACTIVATION");
             DurableSessionSnapshot store=new DurableSessionSnapshot(root,owner);
@@ -87,6 +88,7 @@ public final class OriginalMainProbeActivity extends Activity {
             post("ORIGINAL_MAIN_MOBILE_CLIENT_BYTES_AND_PRIVILEGE_FENCE=PASS generation="+generation);
             post("ORIGINAL_MAIN_OWNER_BOUND_BRIDGE=PASS generation="+generation);
             post("ORIGINAL_MAIN_ORIGINAL_READY_STATE=PASS generation="+generation);
+            if(generation==0)post("ORIGINAL_MAIN_WRONG_SESSION_EPOCH_AND_STALE_STOP=DENY");
             post("ORIGINAL_MAIN_PROCESS_MERGED_STDERR=PASS generation="+generation);
             post("ORIGINAL_MAIN_OWNED_READY_PROOF=PASS generation="+generation);
             OriginalMainHttpChecks.verifyDefaultWorkspace(port,cookie);
@@ -96,6 +98,7 @@ public final class OriginalMainProbeActivity extends Activity {
             require(reply.status==200&&value.contains("\"ok\":true")&&value.contains("\"created\":"+(generation==0))&&value.contains("/dsh-workspace"),"MAIN_WORKSPACE_RESTORE");
             setStage("ORIGINAL_WORKSPACE_WEBSOCKET");OriginalMainHttpChecks.workspaceStream(port,cookie);
             setStage("HOST_FENCE");OriginalMainHttpChecks.hostFence(port,cookie);
+            if(generation==0)verifyLongSession(launch,admitted,raw);
             setStage("ORIGINAL_STOP_AND_DISPOSE");
             stopOriginalEngine(launch);
             require(active.waitFor(8,TimeUnit.SECONDS)&&active.exitValue()==0&&raw.terminalReason()==P37RemoteProcess.TerminalReason.REMOTE_EXIT,"MAIN_ACTUAL_EXIT");
@@ -148,6 +151,21 @@ public final class OriginalMainProbeActivity extends Activity {
         report("ORIGINAL_MAIN_TRANSPORT_STATE="+transportFault);deny(stage.get());});
     }
     finally{if(root!=null)try{Files.deleteIfExists(root.resolve("snapshot.bin"));Files.deleteIfExists(root.resolve("owner.lock"));Files.delete(root);}catch(IOException ignored){}}
+  }
+  private void verifyLongSession(OriginalAndroidWebLaunch launch,
+      OriginalMainOwnerHandoff.VerifiedLaunch admitted,P37RemoteProcess child)throws Exception{
+    setStage("CONFIRMED_LONG_SESSION");
+    long began=SystemClock.elapsedRealtime();
+    for(int seconds:new int[]{120,180,195}){
+      long remaining=seconds*1000L-(SystemClock.elapsedRealtime()-began);
+      if(remaining>0)require(!child.waitFor(remaining,TimeUnit.MILLISECONDS),"MAIN_LONG_SESSION_EARLY_EXIT");
+      require(SystemClock.elapsedRealtime()-began>=seconds*1000L,"MAIN_LONG_SESSION_CHECKPOINT_EARLY");
+      require(!closed.get()&&child.isAlive(),"MAIN_LONG_SESSION_CHILD_NOT_LIVE");
+      verifyOriginalReadyState(launch,admitted);
+      OriginalMainHttpChecks.verifyDefaultWorkspace(admitted.startup.port(),admitted.cookie);
+      require(child.isAlive()&&admitted.process.hasCurrentReadyProof(),"MAIN_LONG_SESSION_REVOKED");
+      post("ORIGINAL_MAIN_AUTHENTICATED_HTTP_AND_SAME_CHILD_LIVE=PASS seconds="+seconds);
+    }
   }
   private String installedApkSha256()throws IOException,NoSuchAlgorithmException{
     MessageDigest digest=MessageDigest.getInstance("SHA-256");

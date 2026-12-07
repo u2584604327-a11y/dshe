@@ -115,6 +115,8 @@ def main():
     parser.add_argument('--node', type=Path, required=True)
     parser.add_argument('--android-jar', type=Path, required=True,
                         help='existing Android35 SDK stubs to compile the actual P68 stdin pump')
+    parser.add_argument('--long-lifecycle', action='store_true',
+                        help='check signed-module HTTP on the same Node child at 120, 180 and 195 seconds')
     args = parser.parse_args()
     require(args.android_jar.is_file(),'EXISTING_ANDROID_JAR_REQUIRED')
     node = str(args.node.resolve())
@@ -241,7 +243,8 @@ def main():
             mobile_asset.write_bytes(package.read('assets/mobile-ui.zip'))
         subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.OriginalMainHostControlTest',node,
                         str(control),str(module_stream),str(native_home),str(original),str(browser_asset),
-                        str(mobile_asset)],check=True,timeout=90)
+                        str(mobile_asset),*(['--long-lifecycle'] if args.long_lifecycle else [])],
+                       check=True,timeout=300 if args.long_lifecycle else 90)
         # Recompile the byte-identified pre-fix source as an independent legacy
         # control. No original/baseline source or production gate is changed.
         legacy_blob='65f69172ee029cb0566a8bf523e4d19d11382ced'

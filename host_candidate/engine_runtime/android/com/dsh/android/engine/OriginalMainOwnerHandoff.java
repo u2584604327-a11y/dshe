@@ -139,10 +139,10 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
             String cookie = startup.verifyForReady();
             stage = "READY_PROOF";
             OriginalMainStartup.requireVerifiedReady(process, startup.privateUrl());
+            stage = "READY_CONTROL";
+            session.confirmHttpVerified(owner, process);
             synchronized (this) {
                 if (revoked || !session.ownsLaunch(owner, process) || !process.hasCurrentReadyProof()) throw new IOException("MAIN_OWNER_HANDOFF_REVOKED");
-                stage = "READY_CONTROL";
-                session.confirmHttpVerified(owner, process);
                 verified = new VerifiedLaunch(process, startup, cookie);
                 handedOff = true;
                 return process;
