@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Disposable Android 35 x86_64. App never launched. Android shell UID only.
+# Disposable Android 35 x86_64. The original app remains unlaunched.
 SERIAL="$(adb devices | awk '/device$/{print $1}' | head -n 1)"
 [[ -n "$SERIAL" && "$SERIAL" != *":"* ]]
 APK=.p310tmp/P310-ART-VERIFY-EMULATOR-ONLY.apk
@@ -21,13 +21,16 @@ if adb -s "$SERIAL" shell pm list packages com.dsh.android | grep -Fxq 'package:
  echo P311_PREEXISTING_PACKAGE=DENY;exit 2
 fi
 APP_UID=""
+BINDING_PACKAGE=com.dsh.p51.networkprobe
+BINDING_UID=""
+BINDING_INSTALLED=0
 PROBE_PATH=/data/local/tmp/p311-one-session-probe.jar
 OWNED_PATH=/data/local/tmp/p311-owned-runtime.jar
 cleanup() {
   adb -s "$SERIAL" root >/dev/null 2>&1 || true
   adb -s "$SERIAL" wait-for-device >/dev/null 2>&1 || true
   adb -s "$SERIAL" shell am force-stop com.dsh.android >/dev/null 2>&1 || true
-  for uid in "${APP_UID:-}" 2000;do
+  for uid in "${APP_UID:-}" "${BINDING_UID:-}" 2000;do
     if [[ "$uid" =~ ^[0-9]{1,8}$ ]];then
       adb -s "$SERIAL" shell iptables -w -D OUTPUT -m owner --uid-owner "$uid" -j REJECT >/dev/null 2>&1 || true
       adb -s "$SERIAL" shell ip6tables -w -D OUTPUT -m owner --uid-owner "$uid" -j REJECT >/dev/null 2>&1 || true
@@ -35,6 +38,9 @@ cleanup() {
   done
   adb -s "$SERIAL" shell rm -f "$PROBE_PATH" "$OWNED_PATH" >/dev/null 2>&1 || true
   adb -s "$SERIAL" shell pm uninstall com.dsh.android >/dev/null 2>&1 || true
+  if [[ "$BINDING_INSTALLED" = 1 ]];then
+    adb -s "$SERIAL" shell pm uninstall "$BINDING_PACKAGE" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 if ! adb -s "$SERIAL" install "$APK" >.p311tmp/install.log 2>&1;then
@@ -139,3 +145,29 @@ echo P311_ARM64_AND_PRODUCTION_ENGINE=NOT_ATTESTED
 echo P311_ART_FULL_RUNTIME_AND_OWNER_BRIDGE=NOT_ATTESTED
 echo P311_ORIGINAL_P245_P192_B3_B4=UNMODIFIED_DENY
 echo P311_V139_RELEASE=STRUCTURAL_BLOCKED
+
+if adb -s "$SERIAL" shell pm list packages "$BINDING_PACKAGE" | tr -d '\r' | grep -Fxq "package:$BINDING_PACKAGE";then
+  echo ORIGINAL_HOST_BINDING_PREEXISTING_PACKAGE=DENY
+  exit 2
+fi
+adb -s "$SERIAL" install .p311tmp/host-binding/HOST-BINDING-EMULATOR-ONLY.apk >.p311tmp/host-binding/install.log
+grep -Fxq Success .p311tmp/host-binding/install.log
+BINDING_INSTALLED=1
+BINDING_UID="$(adb -s "$SERIAL" shell pm list packages -U "$BINDING_PACKAGE" | tr -d '\r' |
+  sed -n -E 's/^package:com\.dsh\.p51\.networkprobe uid:([0-9]+)$/\1/p')"
+[[ "$BINDING_UID" =~ ^[0-9]{4,8}$ && "$BINDING_UID" != "$APP_UID" ]]
+for firewall in iptables ip6tables;do
+  adb -s "$SERIAL" shell "$firewall" -w -I OUTPUT 1 -m owner --uid-owner "$BINDING_UID" -j REJECT >/dev/null
+  adb -s "$SERIAL" shell "$firewall" -S OUTPUT | grep -F -- "--uid-owner $BINDING_UID" | grep -Fq REJECT
+done
+adb -s "$SERIAL" logcat -c
+adb -s "$SERIAL" shell am start -W -n "$BINDING_PACKAGE/com.dsh.android.engine.OriginalMainBindingProbe" +  >.p311tmp/host-binding/activity.log
+report=.p311tmp/host-binding/result.log
+for ((i=0;i<45;i++));do
+  adb -s "$SERIAL" logcat -d --uid="$BINDING_UID" -s DshMainBinding:I -v raw | tr -d '\r' > "$report"
+  if grep -Eq '^ORIGINAL_HOST_PRIVATE_BIND_NO_UNOWNED_CHILD=PASS_EMULATOR$|^ORIGINAL_HOST_BINDING_PROBE=FAIL_' "$report";then break;fi
+  sleep 1
+done
+grep -E '^ORIGINAL_HOST_[A-Z_]+=[A-Z0-9_]+$' "$report" || true
+grep -Fxq ORIGINAL_HOST_FOREIGN_ENGINE_RECEIVER=DENY "$report"
+grep -Fxq ORIGINAL_HOST_PRIVATE_BIND_NO_UNOWNED_CHILD=PASS_EMULATOR "$report"
