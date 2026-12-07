@@ -141,6 +141,8 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
             OriginalMainStartup.requireVerifiedReady(process, startup.privateUrl());
             synchronized (this) {
                 if (revoked || !session.ownsLaunch(owner, process) || !process.hasCurrentReadyProof()) throw new IOException("MAIN_OWNER_HANDOFF_REVOKED");
+                stage = "READY_CONTROL";
+                session.confirmHttpVerified(owner, process);
                 verified = new VerifiedLaunch(process, startup, cookie);
                 handedOff = true;
                 return process;

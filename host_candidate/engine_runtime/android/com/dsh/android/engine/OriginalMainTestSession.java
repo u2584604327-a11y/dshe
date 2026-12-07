@@ -3,6 +3,7 @@ import android.content.*;import android.os.*;
 import android.system.ErrnoException;
 import android.system.OsConstants;
 import com.dsh.android.p48.P48FixedIsolatedChild;
+import com.dsh.android.p50.P50OriginalNodeFixedChild;
 import com.dsh.android.p68.P68AndroidBinderIntake;
 import com.dsh.android.p68.P184ChildStartReceipt;
 import com.dsh.p37.P37RemoteProcess;
@@ -228,9 +229,20 @@ final class OriginalMainTestSession implements AutoCloseable {
     handoffOffered=true;
     return true;
   }
+  synchronized void confirmHttpVerified(OriginalAndroidWebLaunch owner,HttpProcessTransport transport)
+      throws IOException {
+    if(!ownsLaunch(owner,transport)||!transport.hasCurrentReadyProof()||worker==null)
+      throw new IOException("MAIN_OWNER_READY_CONTROL_DENIED");
+    try{sendControl(P50OriginalNodeFixedChild.WEB_MAIN_HTTP_VERIFIED);}
+    catch(RemoteException lost){throw new IOException("MAIN_OWNER_READY_CONTROL_LOST");}
+  }
   private synchronized void control(int kind){
-    if(worker==null)return;Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",++requestSequence);
-    Message request=Message.obtain(null,kind);request.setData(data);try{worker.send(request);}catch(RemoteException ignored){}
+    if(worker==null)return;
+    try{sendControl(kind);}catch(RemoteException ignored){}
+  }
+  private void sendControl(int kind)throws RemoteException{
+    Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",++requestSequence);
+    Message request=Message.obtain(null,kind);request.setData(data);worker.send(request);
   }
   private void reject(String fixed){if(!closed.get())failure=fixed;started.completeExceptionally(new IOException("MAIN_TEST_SESSION_DENIED"));close();}
   @Override public void close(){

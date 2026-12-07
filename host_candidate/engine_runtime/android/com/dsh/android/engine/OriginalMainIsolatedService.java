@@ -8,7 +8,7 @@ import java.io.IOException;
 /** A single fixed original web-main test lease. Nonexported, isolated, no original
  * DSH context/data or arbitrary argv/path. Not a production registration. */
 public final class OriginalMainIsolatedService extends Service {
-  private boolean used;private int hostUid;private String session;private long epoch,requestSeq;
+  private boolean used,stopping;private int hostUid;private String session;private long epoch,requestSeq;
   private P50OriginalNodeFixedChild child;
   private final Messenger inbox=new Messenger(new Handler(Looper.getMainLooper()){
     @Override public void handleMessage(Message message){
@@ -33,14 +33,21 @@ public final class OriginalMainIsolatedService extends Service {
       }
       if(!used||session==null||!session.equals(data.getString("session"))||epoch!=data.getLong("epoch")||
           data.getLong("request_seq")!=requestSeq+1)return;
+      if(message.what==P50OriginalNodeFixedChild.WEB_MAIN_HTTP_VERIFIED){
+        if(stopping||child==null)return;
+        requestSeq++;
+        child.confirmWebMainHttpVerified();
+        return;
+      }
       if(message.what!=P48FixedIsolatedChild.STOP&&message.what!=P48FixedIsolatedChild.KILL)return;
       requestSeq++;
+      stopping=true;
       if(child!=null)child.stop(message.what==P48FixedIsolatedChild.KILL);
     }
   });
   @Override public void onCreate(){super.onCreate();hostUid=getApplicationInfo().uid;}
   @Override public IBinder onBind(Intent intent){return inbox.getBinder();}
-  private void stopChild(){if(child!=null)child.stop(true);}
+  private void stopChild(){stopping=true;if(child!=null)child.stop(true);}
   @Override public boolean onUnbind(Intent intent){stopChild();return false;}
   @Override public void onDestroy(){stopChild();super.onDestroy();}
 }

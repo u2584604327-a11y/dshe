@@ -76,7 +76,10 @@ def verify_owner_activation(view,methods):
           reference(session,'openLaunchTransport',transport,child,launch,store),
           reference(startup,'await',startup,transport),reference(startup,'verifyForReady',string),
           reference(startup,'requireVerifiedReady','V',process,string),
-          reference(session,'ownsLaunch','Z',launch,transport),reference(transport,'hasCurrentReadyProof','Z'))
+          reference(session,'ownsLaunch','Z',launch,transport),reference(transport,'hasCurrentReadyProof','Z'),
+          reference(session,'confirmHttpVerified','V',launch,transport))
+    calls(session,'confirmHttpVerified',reference(session,'ownsLaunch','Z',launch,transport),
+          reference(transport,'hasCurrentReadyProof','Z'),reference(session,'sendControl','V','I'))
     calls(session,'openLaunchTransport',reference(session,'ownsReservation','Z',launch,child),
           reference(session,'transferResources','V',child),reference(session,'ownsChild','Z',child),
           reference(transport,'forOriginalWebLaunch',transport,process,string,'J',plan,store))
@@ -165,6 +168,9 @@ def main():
         require((b'Lcom/dsh/android/p50/P50OriginalNodeFixedChild;',b'originalWebMainTest' if main else b'originalHttpServices',
                  (b'Landroid/content/Context;',b'Landroid/os/Messenger;',b'Ljava/lang/String;',b'Lcom/dsh/android/p68/P68AndroidBinderIntake$WorkerPipes;'),
                  b'Lcom/dsh/android/p50/P50OriginalNodeFixedChild;') in refs,'HTTP_FIXED_VERIFIED_CHILD_FACTORY')
+        if args.owner_bound:
+            require((b'Lcom/dsh/android/p50/P50OriginalNodeFixedChild;',b'confirmWebMainHttpVerified',(),b'Z')
+                    in refs,'MAIN_TEST_HTTP_LIFETIME_WORKER_CONTROL')
     with tempfile.TemporaryDirectory(prefix='http-apk-negative-') as folder:
         negative=Path(folder)/'negative.apk'
         def denied(path,explicit,expected):
@@ -185,6 +191,7 @@ def main():
     print('HTTP_TEST_EXPLICIT_BOOTSTRAP_AND_DEFAULT_ALLOWLIST_NEGATIVES=PASS')
     if main:print('MAIN_TEST_PRIVATE_STARTUP_AUTH_AND_FRONTEND_CALLS_IN_ACTUAL_APK=PASS_STATIC')
     if args.owner_bound:print('MAIN_TEST_OWNER_BRIDGE_ACTIVATES_VERIFIED_RESOURCES_AND_HTTP=PASS_STATIC')
+    if args.owner_bound:print('MAIN_TEST_HTTP_VERIFIED_WORKER_LIFETIME_WIRING=PASS_STATIC')
     print('HTTP_TEST_ARM64_NODE_HTTP_RUNTIME=REQUIRES_DEVICE')
 
 

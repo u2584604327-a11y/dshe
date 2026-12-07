@@ -3,6 +3,7 @@
 Host validation only. Never installs an APK or claims Android/full DSH READY.
 """
 import argparse
+import base64
 import hashlib
 from pathlib import Path
 import os
@@ -144,6 +145,8 @@ def main():
         subprocess.run(['javac','--release','8','-cp',str(args.android_jar.resolve()),'-sourcepath',os.pathsep.join(roots),
                         '-d',str(classes),*map(str,sources)],check=True)
         classpath=str(classes)+os.pathsep+str(args.android_jar.resolve())
+        subprocess.run(['java','-cp',classpath,'com.dsh.android.p50.MainStartupDeadlineTest',node],
+                       check=True,timeout=15)
         # Independent old-order counterfactual: keep the current implementation
         # and remove only the EOF producer release. This is not a historical
         # byte-identical source claim. Real OS exit stays required in both.
@@ -241,15 +244,18 @@ def main():
                         str(mobile_asset)],check=True,timeout=90)
         # Recompile the byte-identified pre-fix source as an independent legacy
         # control. No original/baseline source or production gate is changed.
-        actual=host_root/'p68_android_binder/android/com/dsh/android/p68/P68AndroidBinderIntake.java'
-        fixed=actual.read_text()
-        addition=('          // Process stdin can be buffered. A live interactive child must see\n'
-                  '          // a short preface/frame before the producer sends more data or EOF.\n'
-                  '          try{childInput.write(bytes,0,count);childInput.flush();}')
-        require(fixed.count(addition)==1,'STDIN_FLUSH_REPRODUCTION_ANCHOR')
-        old=fixed.replace(addition,'          try{childInput.write(bytes,0,count);}')
-        blob=old.encode();require(hashlib.sha1(b'blob '+str(len(blob)).encode()+b'\0'+blob).hexdigest()==
-            '65f69172ee029cb0566a8bf523e4d19d11382ced','LEGACY_STDIN_SOURCE_BLOB')
+        legacy_blob='65f69172ee029cb0566a8bf523e4d19d11382ced'
+        cached=subprocess.run(['git','-C',str(ROOT),'cat-file','blob',legacy_blob],capture_output=True)
+        if cached.returncode==0:
+            blob=cached.stdout
+        else:
+            # Actions uses a shallow checkout. Fetch only this public historical
+            # blob so later changes to the active relay cannot change the control.
+            encoded=subprocess.check_output(['gh','api',f'/repos/u2584604327-a11y/dshe/git/blobs/{legacy_blob}',
+                                             '--jq','.content'],timeout=15)
+            blob=base64.b64decode(b''.join(encoded.split()),validate=True)
+        require(hashlib.sha1(b'blob '+str(len(blob)).encode()+b'\0'+blob).hexdigest()==
+                legacy_blob,'LEGACY_STDIN_SOURCE_BLOB')
         legacy_source=work/'legacy-source/com/dsh/android/p68/P68AndroidBinderIntake.java'
         legacy_source.parent.mkdir(parents=True);legacy_source.write_bytes(blob)
         legacy_classes=work/'legacy-classes'

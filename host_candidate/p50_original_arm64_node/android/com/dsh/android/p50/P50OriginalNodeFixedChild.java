@@ -37,6 +37,7 @@ import org.json.JSONObject;
  * No internet, root, arbitrary caller path, uploaded diagnostics or fallback.
  */
 public final class P50OriginalNodeFixedChild {
+  public static final int WEB_MAIN_HTTP_VERIFIED = 490;
   private static final String NODE="libdshnode_p21_exec.so";
   private static final String APK_SHA=
       "3ca56655d79afc57431636e340823e7071bc830615ca615c485b0b9a30b6e3e5";
@@ -55,6 +56,7 @@ public final class P50OriginalNodeFixedChild {
   private boolean started;
   private WorkerPipes modulePipes;
   private boolean freshConfig,httpServices,webMainTest;
+  private volatile MainStartupDeadline mainStartup;
 
   // Fixed supervisor diagnostics, never authority, paths or exception text.
   public static String failureStageName(int stage) {
@@ -65,6 +67,7 @@ public final class P50OriginalNodeFixedChild {
       case 4:return "ATTACH_PIPES";
       case 5:return "WAIT_CHILD_EXIT";
       case 6:return "DRAIN_PIPES";
+      case 7:return "WEB_MAIN_HTTP_READY_TIMEOUT";
       default:return "UNSPECIFIED";
     }
   }
@@ -122,6 +125,11 @@ public final class P50OriginalNodeFixedChild {
     java.lang.Process p=child;
     if(p!=null){if(force)p.destroyForcibly();else p.destroy();}
     if(modulePipes!=null)modulePipes.close();
+  }
+  /** Invoked only by the isolated service after its authenticated control check. */
+  public boolean confirmWebMainHttpVerified() {
+    MainStartupDeadline startup=mainStartup;
+    return !aborted && startup!=null && startup.confirm();
   }
   private void emit(int kind,byte[] data,int code){
     emit(kind,data,code,0);
@@ -278,13 +286,18 @@ public final class P50OriginalNodeFixedChild {
         failureStage=4;
         modulePipes.attach(node);
       }
+      if(webMainTest)mainStartup=new MainStartupDeadline(node,TimeUnit.SECONDS.toNanos(90));
       // An authenticated receipt can now hand these pipes to the host. A real
       // child and attached pipes are required here; HTTP Ready is separate.
       emit(P48FixedIsolatedChild.CHILD_STARTED,null,0);
 
       if(modulePipes!=null) {
         failureStage=5;
-        if(!node.waitFor(90,TimeUnit.SECONDS) || aborted)
+        if(webMainTest && !mainStartup.awaitExit()) {
+          failureStage=7;
+          throw new IOException("P50_WEB_MAIN_HTTP_READY_TIMEOUT");
+        }
+        if((!webMainTest && !node.waitFor(90,TimeUnit.SECONDS)) || aborted)
           throw new IOException("P50_ORIGINAL_MODULE_TIMEOUT");
         failureStage=6;
         if(!modulePipes.finishAfterChildExit(5000))
@@ -315,6 +328,44 @@ public final class P50OriginalNodeFixedChild {
       if(modulePipes!=null)modulePipes.close();
       if(deathLinked)host.getBinder().unlinkToDeath(hostDied,0);
       child=null;
+    }
+  }
+
+  /** Boot remains bounded. After HTTP verification, the same child waits for real exit. */
+  static final class MainStartupDeadline {
+    private static final long CHECK_NANOS=TimeUnit.MILLISECONDS.toNanos(250);
+    private final java.lang.Process process;
+    private final long startNanos=System.nanoTime();
+    private final long bootNanos;
+    private volatile boolean confirmed;
+
+    MainStartupDeadline(java.lang.Process process,long bootNanos) {
+      this.process=process;
+      this.bootNanos=bootNanos;
+    }
+
+    synchronized boolean confirm() {
+      if(confirmed || remaining()<=0 || !process.isAlive())return false;
+      confirmed=true;
+      return true;
+    }
+
+    private long remaining() {
+      return bootNanos-(System.nanoTime()-startNanos);
+    }
+
+    boolean awaitExit() throws InterruptedException {
+      for(;;) {
+        long remaining;
+        synchronized(this) {
+          if(confirmed)break;
+          remaining=remaining();
+          if(remaining<=0)return !process.isAlive();
+        }
+        if(process.waitFor(Math.min(remaining,CHECK_NANOS),TimeUnit.NANOSECONDS))return true;
+      }
+      process.waitFor();
+      return true;
     }
   }
   private String loadModuleBootstrap()throws Exception {
