@@ -102,21 +102,32 @@ jobs:
           unsigned="$work/standalone-unsigned.apk"
           signed="$work/disposable-test.apk"
           python host_candidate/engine_runtime/assemble_standalone.py assemble "$original" "$work" "$unsigned" "$tools"
-          export DSH_TEST_SIGNING_PASS
-          DSH_TEST_SIGNING_PASS=$(openssl rand -hex 24)
-          keytool -genkeypair -alias ephemeral-next -keyalg RSA -validity 1 -storetype PKCS12 -keystore "$work/test.p12" \
-            -storepass:env DSH_TEST_SIGNING_PASS -keypass:env DSH_TEST_SIGNING_PASS \
+          export DSH_NEXT_KEYSTORE_PASSWORD DSH_NEXT_KEYSTORE_B64
+          DSH_NEXT_KEYSTORE_PASSWORD=$(openssl rand -hex 24)
+          keytool -genkeypair -alias dsh-next -keyalg RSA -validity 1 -storetype PKCS12 -keystore "$work/test.p12" \
+            -storepass:env DSH_NEXT_KEYSTORE_PASSWORD -keypass:env DSH_NEXT_KEYSTORE_PASSWORD \
             -dname 'CN=Disposable DSH Next build verification' -noprompt >/dev/null 2>&1
-          "$tools/apksigner" sign --ks "$work/test.p12" --ks-key-alias ephemeral-next \
-            --ks-pass env:DSH_TEST_SIGNING_PASS --key-pass env:DSH_TEST_SIGNING_PASS \
-            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$signed" "$unsigned"
-          fingerprint=$("$tools/apksigner" verify --print-certs "$signed" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          python host_candidate/engine_runtime/assemble_standalone.py verify-signed "$unsigned" "$signed" "$tools" "$fingerprint"
-          if python host_candidate/engine_runtime/assemble_standalone.py verify-signed "$unsigned" "$signed" "$tools" \
-            0000000000000000000000000000000000000000000000000000000000000000 > "$work/wrong-signer.log" 2>&1; then
+          keytool -exportcert -alias dsh-next -keystore "$work/test.p12" -storetype PKCS12 \
+            -storepass:env DSH_NEXT_KEYSTORE_PASSWORD > "$work/test.der"
+          read -r fingerprint _ < <(sha256sum "$work/test.der")
+          read -r unsigned_digest _ < <(sha256sum "$unsigned")
+          DSH_NEXT_KEYSTORE_B64=$(base64 -w0 "$work/test.p12")
+          # Exercise the actual signing script in a disposable source copy.
+          # The real APK and checked-out production certificate pin are untouched.
+          fixture="$work/fixture"
+          mkdir -p "$fixture"
+          cp -a host_candidate "$fixture/"
+          pin="$fixture/host_candidate/p50_original_arm64_node/android/com/dsh/android/p50/P50OriginalNodeFixedChild.java"
+          signer="$fixture/host_candidate/engine_runtime/sign_standalone.sh"
+          sed -Ei 's/(STANDALONE_CERTIFICATE=)"[a-f0-9]*";/\1"1111111111111111111111111111111111111111111111111111111111111111";/' "$pin"
+          if bash "$signer" "$unsigned" "$work/rejected.apk" "$tools" "$unsigned_digest" > "$work/wrong-signer.log" 2>&1; then
             echo STANDALONE_WRONG_SIGNER=ACCEPTED; exit 1
           fi
-          grep -Fq STANDALONE_CERTIFICATE_OR_SIGNATURE_SCHEME "$work/wrong-signer.log"
+          grep -Fq NEXT_RELEASE_KEYSTORE_CERTIFICATE_MISMATCH "$work/wrong-signer.log"
+          test ! -e "$work/rejected.apk"
           echo STANDALONE_WRONG_SIGNER=DENY
+          sed -Ei "s/(STANDALONE_CERTIFICATE=)\"[a-f0-9]*\";/\1\"$fingerprint\";/" "$pin"
+          bash "$signer" "$unsigned" "$signed" "$tools" "$unsigned_digest"
+          unset DSH_NEXT_KEYSTORE_PASSWORD DSH_NEXT_KEYSTORE_B64
           echo STANDALONE_V139_SIGNING_CONTROL=EPHEMERAL_NOT_RELEASE
           echo STANDALONE_V139_ANDROID_INSTALL_AND_UPGRADE=NOT_TESTED

@@ -21,12 +21,16 @@ work=$(mktemp -d "$(dirname -- "$signed")/.next-sign.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 printf '%s' "$DSH_NEXT_KEYSTORE_B64" | base64 --decode > "$work/next.p12"
 unset DSH_NEXT_KEYSTORE_B64
-keytool -exportcert -keystore "$work/next.p12" -storetype PKCS12 -alias dsh-next +    -storepass:env DSH_NEXT_KEYSTORE_PASSWORD > "$work/next.der" 2> "$work/keytool.log" ||
+keytool -exportcert -keystore "$work/next.p12" -storetype PKCS12 -alias dsh-next \
+    -storepass:env DSH_NEXT_KEYSTORE_PASSWORD > "$work/next.der" 2> "$work/keytool.log" ||
     { echo NEXT_RELEASE_KEYSTORE_UNAVAILABLE >&2; exit 1; }
 read -r actual_certificate _ < <(sha256sum "$work/next.der")
 test "$actual_certificate" = "$expected_certificate" ||
     { echo NEXT_RELEASE_KEYSTORE_CERTIFICATE_MISMATCH >&2; exit 1; }
-"$build_tools/apksigner" sign --ks "$work/next.p12" --ks-type PKCS12 --ks-key-alias dsh-next +    --ks-pass env:DSH_NEXT_KEYSTORE_PASSWORD --key-pass env:DSH_NEXT_KEYSTORE_PASSWORD +    --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true +    --out "$work/signed.apk" "$unsigned" > "$work/apksigner.log" 2>&1 ||
+"$build_tools/apksigner" sign --ks "$work/next.p12" --ks-type PKCS12 --ks-key-alias dsh-next \
+    --ks-pass env:DSH_NEXT_KEYSTORE_PASSWORD --key-pass env:DSH_NEXT_KEYSTORE_PASSWORD \
+    --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+    --out "$work/signed.apk" "$unsigned" > "$work/apksigner.log" 2>&1 ||
     { echo NEXT_RELEASE_APK_SIGNING_FAILED >&2; exit 1; }
 unset DSH_NEXT_KEYSTORE_PASSWORD
 python3 -B "$here/assemble_standalone.py" verify-signed "$unsigned" "$work/signed.apk" "$build_tools" "$expected_certificate"
