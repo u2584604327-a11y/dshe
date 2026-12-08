@@ -9,7 +9,7 @@ from build_http_bootstrap import once
 ROOT=Path(__file__).resolve().parent
 
 
-def build():
+def build(model=False):
     base=(ROOT/'http_transport.mjs').read_text()
     wire=(ROOT/'profile_wire.mjs').read_text().replace("import fs from 'node:fs';\n",'')
     wire=once(wire,'export class ProfileWire','class ProfileWire')
@@ -45,7 +45,22 @@ def build():
     base=once(base,'      closed = true; key.fill(0); input.destroy(); applicationInput.destroy();',
               '      closed = true; key.fill(0); clearTimeout(profileInitTimer);storageIncoming?.fill(0);storageDigest?.fill(0); source.stop(); input.destroy(); applicationInput.destroy();')
     base=once(base,'async function installProfileTransport(', 'export async function installProfileTransport(')
-    return ("import fs from 'node:fs';\nimport {createHash} from 'node:crypto';\n"+wire+'\n'+base).encode()
+    model_source=''
+    if model:
+        model_source=(ROOT/'account_model_wire.mjs').read_text()+'\n'
+        base=once(base,'const storageReady=Promise.withResolvers();',
+                  'const modelWire=createAccountModelWire((...args)=>{\n'
+                  '  try{sendProfileSync(...args);}catch(cause){fail(cause);throw cause;}\n'
+                  '});\nconst storageReady=Promise.withResolvers();')
+        base=once(base,'  if(acceptStorageFrame(frame))return;',
+                  '  if(acceptStorageFrame(frame)||modelWire.apply(frame))return;')
+        base=once(base,'reading, filesystem: Object.freeze(',
+                  'reading, accountFetch:createOriginalAccountFetch(modelWire), filesystem: Object.freeze(')
+        base=once(base,'    source.stop(cause);storageReady.reject(cause);',
+                  '    modelWire.close();source.stop(cause);storageReady.reject(cause);')
+        base=once(base,'storageDigest?.fill(0); source.stop();',
+                  'storageDigest?.fill(0); modelWire.close(); source.stop();')
+    return ("import fs from 'node:fs';\nimport {createHash} from 'node:crypto';\n"+wire+'\n'+model_source+base).encode()
 
 
 if __name__=='__main__':

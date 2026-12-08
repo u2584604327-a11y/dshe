@@ -13,7 +13,7 @@ from build_profile_storage_bootstrap import wrapped
 from build_native_overlay import build as native_overlay
 
 
-def build(apk):
+def build(apk, *, model=False):
     raw=CORE.read_bytes()
     if hashlib.sha256(raw).hexdigest()!=CORE_SHA:raise RuntimeError('MAIN_RESOURCE_CORE_SHA')
     prefix,run=raw.decode().split('async function run() {\n')
@@ -25,7 +25,7 @@ def build(apk):
     if hooks.count('format: formatOf(filename)')!=2:raise RuntimeError('MAIN_NATIVE_FORMAT_SEAM')
     hooks=hooks.replace('format: formatOf(filename)','format: nativeMapping.format(filename) ?? formatOf(filename)')
     hooks=once(hooks,'      const source = files.get(filename);','      const source = nativeMapping.source(filename) ?? sessionStorageSource(filename) ?? files.get(filename);')
-    transport=profile_transport().decode()
+    transport=profile_transport(model=model).decode()
     transport=once(once(transport,"import fs from 'node:fs';\n",''),"import {createHash} from 'node:crypto';\n",'')
     transport=once(transport,'export async function installProfileTransport','async function installProfileTransport')
     transport=once(transport,'onFailure = () => {}} = {}) {','onFailure = () => {}, originalDefaultPort} = {}) {')
@@ -71,6 +71,17 @@ def build(apk):
     directory=once((ROOT/'readonly_directory.mjs').read_text(),'export function installVirtualDirectories','function installVirtualDirectories')
     entry=once((ROOT/'original_main_entry.mjs').read_text(),'  // INSERT_ORIGINAL_MODULE_HOOKS',hooks)
     entry=once(entry,'  // INSERT_FIXED_ORIGINAL_NATIVE_MAPPING',native_overlay(apk).decode())
+    if model:
+        entry=once(entry,'  const snapshot=await mainTransport.filesystem.ready;',
+            '''  const originalFetch=globalThis.fetch;
+  globalThis.fetch=function(input,options){
+    if(typeof input==='string' &&
+       (input==='https://api.deepseek.com/models'||input==='https://api.deepseek.com/anthropic/v1/messages') &&
+       options?.headers && new Headers(options.headers).get('x-dsh-auth-token')==='dsh-host-grant-reference')
+      return mainTransport.accountFetch(input,options);
+    return Reflect.apply(originalFetch,this,arguments);
+  };
+  const snapshot=await mainTransport.filesystem.ready;''')
     plugins=(ROOT/'original_client_plugins.mjs').read_text()
     session_storage=(ROOT/'original_session_storage.mjs').read_text()
     return (prefix+"\nimport {randomBytes} from 'node:crypto';\nimport {EventEmitter} from 'node:events';\n"+
@@ -79,4 +90,5 @@ def build(apk):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('apk',type=Path);parser.add_argument('output',type=Path)
-    args=parser.parse_args();args.output.write_bytes(build(args.apk))
+    parser.add_argument('--model',action='store_true')
+    args=parser.parse_args();args.output.write_bytes(build(args.apk,model=args.model))

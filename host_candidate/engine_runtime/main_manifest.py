@@ -15,6 +15,7 @@ SERVICE='com.dsh.android.engine.OriginalMainIsolatedService'
 LABEL='DSH Original Main TEST'
 VERSION='original-main-storage-test-3'
 ORIGINAL_PACKAGE='com.dsh.android'
+STANDALONE_PACKAGE='com.dsh.android.next'
 ORIGINAL_APPLICATION='com.dsh.android.DshApplication'
 WORKER_PROCESS=':main_isolated'
 WORKER_ATTRIBUTES={A+'name':SERVICE,A+'process':WORKER_PROCESS,
@@ -41,6 +42,40 @@ def original_worker_manifest(source):
         require(name!=SERVICE and component.get(A+'process') not in
                 (WORKER_PROCESS,ORIGINAL_PACKAGE+WORKER_PROCESS),'ORIGINAL_WORKER_COLLISION')
     ET.SubElement(app,'service',WORKER_ATTRIBUTES)
+    return ET.tostring(root,encoding='utf-8',xml_declaration=True)
+
+
+def standalone_worker_manifest(source):
+    root=ET.fromstring(original_worker_manifest(source))
+    app=root.find('application')
+    # AAPT still resolves references in the v138 resource package. Its
+    # --rename-manifest-package option changes the installed application ID.
+    # Fully qualified app classes remain in their original Java namespace.
+    permission=ORIGINAL_PACKAGE+'.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+    for tag in ('permission','uses-permission'):
+        entries=[entry for entry in root.findall(tag) if entry.get(A+'name')==permission]
+        require(len(entries)==1,'STANDALONE_RECEIVER_PERMISSION')
+        require(tag!='permission' or entries[0].get(A+'protectionLevel')=='signature',
+                'STANDALONE_RECEIVER_PERMISSION_LEVEL')
+        entries[0].set(A+'name',STANDALONE_PACKAGE+'.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION')
+    authorities={'rikka.shizuku.ShizukuProvider':'.shizuku',
+                 'androidx.startup.InitializationProvider':'.androidx-startup'}
+    for provider in app.findall('provider'):
+        suffix=authorities.pop(provider.get(A+'name'),None)
+        require(suffix is not None and provider.get(A+'authorities')==ORIGINAL_PACKAGE+suffix,
+                'STANDALONE_PROVIDER_AUTHORITY')
+        provider.set(A+'authorities',STANDALONE_PACKAGE+suffix)
+    require(not authorities,'STANDALONE_PROVIDER_SET')
+    for component in app:
+        if component.tag in ('activity','activity-alias','provider','receiver','service'):
+            require('.' in component.get(A+'name','').strip('.') and not component.get(A+'name','').startswith('.'),
+                    'STANDALONE_COMPONENT_CLASS')
+            require(component.get(A+'process','').startswith(':') or A+'process' not in component.attrib,
+                    'STANDALONE_GLOBAL_PROCESS')
+            require(A+'taskAffinity' not in component.attrib and A+'targetActivity' not in component.attrib,
+                    'STANDALONE_COMPONENT_SCOPE')
+    require(A+'taskAffinity' not in app.attrib and A+'process' not in app.attrib,'STANDALONE_APPLICATION_SCOPE')
+    app.set(A+'label','DSH Next')
     return ET.tostring(root,encoding='utf-8',xml_declaration=True)
 
 
@@ -78,7 +113,7 @@ def verify_apk(path):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode',choices=['inject','verify','stage-original-worker'])
+    parser.add_argument('mode',choices=['inject','verify','stage-original-worker','stage-standalone-worker'])
     parser.add_argument('target',type=Path)
     parser.add_argument('--output',type=Path)
     args=parser.parse_args()
@@ -86,6 +121,7 @@ if __name__=='__main__':
     elif args.mode=='verify':verify_apk(args.target)
     else:
         if args.output is None:parser.error('--output is required to stage the original worker')
-        contents=original_worker_manifest(args.target.read_bytes())
+        transform_worker=standalone_worker_manifest if args.mode=='stage-standalone-worker' else original_worker_manifest
+        contents=transform_worker(args.target.read_bytes())
         with args.output.open('xb') as target:
             target.write(contents)

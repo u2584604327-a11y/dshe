@@ -482,3 +482,41 @@ triggers. A skipped check supplies no release evidence.
 | `v139-check-binder` | Android 35 authenticated Binder child handoff |
 | `v139-check-b3` | B3 Binder identity and slot authorization |
 | `v139-check-b4` | B4 Android managed-profile storage boundary |
+
+### DSH Next v139 construction and signing boundary
+
+The independent build uses `V139_STAGE_STANDALONE_WORKER=1` with
+`prepare_owned_dex.sh`. Keep the original manifest/resource package for AAPT
+resource resolution and set the installed ID to `com.dsh.android.next` at
+link time. The manifest transform changes the two app-owned provider
+namespaces and the signature receiver permission. Absolute Java component
+names and the private, explicitly addressed pairing receiver actions use the
+v138 names. Original coverage remains available through
+`V139_STAGE_ORIGINAL_WORKER=1`.
+
+Use `assemble_standalone.py assemble ORIGINAL STAGE OUTPUT BUILD_TOOLS` to
+combine the staged AXML and DEX with the pinned original APK members, sealed
+ARM64 Node and the model-capable bootstrap. `verify-signed UNSIGNED SIGNED
+BUILD_TOOLS CERTIFICATE_SHA256` checks payload equality, package, v139,
+signature schemes and the independent public certificate after signing in
+an authorized protected environment. The certificate must be enrolled in
+`P50OriginalNodeFixedChild` by the release owner for the matching host and
+worker to recognize the installed package. The empty Next pin blocks release
+acceptance. The Actions signing control uses a disposable key confined to its
+job and publishes neither signing material nor the signed control APK.
+
+The model subprotocol carries two fixed operation codes on the authenticated
+engine pipe. The worker waits for admission before upload; the host releases
+one response chunk per pull and closes the exact exchange on cancel or grant
+revocation. The optional Next fetch adapter requires the launch's host-side
+grant reference. Issuing that reference from a verified real account/guest
+selection, enabling all three production P47 launch paths, and validating
+real Android model requests are separate pending integrations.
+
+`StandaloneBackupDocument` takes a user-granted seekable SAF descriptor and
+passes it to the v138 export validator. `StandaloneBackupImport` prepares a
+virtual snapshot preview of session JSONL and permitted workspace files,
+excluding credential, configuration and other unsupported entries. It can
+publish only after confirmation against the same empty, unclaimed owner store.
+An existing or running owner is a conflict. The Next UI still needs to route
+its import action through this adapter instead of the legacy restore path.

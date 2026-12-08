@@ -8,6 +8,7 @@ import android.content.pm.Signature;
 import android.os.Process;
 
 import com.dsh.android.p50.P50ModuleStream;
+import com.dsh.android.p50.P50OriginalNodeFixedChild;
 
 import java.io.File;
 import java.io.IOException;
@@ -18,10 +19,7 @@ import java.util.zip.ZipFile;
 
 /** Base-APK source for the fixed, independently sealed runtime assets. */
 final class OriginalRuntimeSource implements AutoCloseable {
-    static final String ORIGINAL_PACKAGE = "com.dsh.android";
     static final String TEST_PACKAGE = "com.dsh.p51.networkprobe";
-    private static final String ORIGINAL_CERTIFICATE =
-            "90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8";
     private static final long MODULE_ARCHIVE_BYTES = 57_724_933L;
 
     private final ZipFile archive;
@@ -44,14 +42,14 @@ final class OriginalRuntimeSource implements AutoCloseable {
         Context app = context.getApplicationContext();
         if (app == null) throw denied("MAIN_OWNER_RESOURCE_HOST");
         String packageName = app.getPackageName();
-        boolean original = ORIGINAL_PACKAGE.equals(packageName);
-        if (!original && !TEST_PACKAGE.equals(packageName)) throw denied("MAIN_OWNER_RESOURCE_PACKAGE");
+        boolean release = P50OriginalNodeFixedChild.releaseIdentityProvisioned(packageName);
+        if (!release && !TEST_PACKAGE.equals(packageName)) throw denied("MAIN_OWNER_RESOURCE_PACKAGE");
 
         PackageInfo installed;
         try {
             // A lookup through this application context is scoped to its Android user.
             installed = app.getPackageManager().getPackageInfo(packageName,
-                    original ? PackageManager.GET_SIGNING_CERTIFICATES : 0);
+                    release ? PackageManager.GET_SIGNING_CERTIFICATES : 0);
         } catch (PackageManager.NameNotFoundException missing) {
             throw denied("MAIN_OWNER_RESOURCE_PACKAGE");
         }
@@ -64,7 +62,7 @@ final class OriginalRuntimeSource implements AutoCloseable {
                 || (live.splitSourceDirs != null && live.splitSourceDirs.length != 0)) {
             throw denied("MAIN_OWNER_RESOURCE_HOST");
         }
-        if (original) {
+        if (release) {
             if (installed.signingInfo == null || installed.signingInfo.hasMultipleSigners()) {
                 throw denied("MAIN_OWNER_RESOURCE_SIGNER");
             }
@@ -73,7 +71,8 @@ final class OriginalRuntimeSource implements AutoCloseable {
                 throw denied("MAIN_OWNER_RESOURCE_SIGNER");
             }
             byte[] certificate = signers[0].toByteArray();
-            if (!ORIGINAL_CERTIFICATE.equals(OriginalClientPlugin.sha(certificate, certificate.length))) {
+            if (!P50OriginalNodeFixedChild.releaseSignerMatches(packageName,
+                    OriginalClientPlugin.sha(certificate, certificate.length))) {
                 throw denied("MAIN_OWNER_RESOURCE_SIGNER");
             }
         }

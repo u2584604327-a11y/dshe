@@ -1,6 +1,10 @@
 package com.dsh.android.engine;
 
+import com.dsh.android.p50.P50OriginalNodeFixedChild;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -109,7 +113,67 @@ public final class OriginalAccountModelEgressTest {
         return egress.begin(OWNER, GENERATION, operation, body);
     }
 
+    private static void wireControl(SSLContext tls, ExecutorService tasks, String node, String source) throws Exception {
+        try (SSLServerSocket listener=(SSLServerSocket)tls.getServerSocketFactory()
+                .createServerSocket(0,2,InetAddress.getLoopbackAddress())) {
+            listener.setSoTimeout(4000);
+            CountDownLatch firstFrame = new CountDownLatch(1);
+            Future<?> upstream = tasks.submit(() -> {
+                for (int index=0;index<2;index++) try (SSLSocket peer=(SSLSocket)listener.accept()) {
+                    peer.setSoTimeout(4000);
+                    String headers=request(peer);
+                    if(!headers.startsWith("POST /anthropic/v1/messages HTTP/1.1\r\n")||
+                        !headers.contains("x-dsh-auth-token: "+FIXTURE_TOKEN+"\r\n")||
+                        !"{}".equals(take(peer.getInputStream(),2)))throw new IOException("wire_upstream_scope");
+                    write(peer,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+                    if(index==0){
+                        write(peer,"b\r\ndata: one\n\n\r\n");
+                        if(!firstFrame.await(3,TimeUnit.SECONDS))throw new IOException("wire_stream_buffered");
+                        write(peer,"b\r\ndata: two\n\n\r\n0\r\n\r\n");
+                    }else{
+                        write(peer,"d\r\ndata: first\n\n\r\n");
+                        if(peer.getInputStream().read()!=-1)throw new IOException("wire_cancel_socket_remains_open");
+                    }
+                }
+                return null;
+            });
+            Process child = new ProcessBuilder(node,"--permission","--allow-fs-read="+source,source)
+                    .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            AtomicInteger admission = new AtomicInteger();
+            try (DataInputStream input=new DataInputStream(child.getInputStream());
+                 DataOutputStream output=new DataOutputStream(child.getOutputStream());
+                 OriginalAccountModelEgress egress=new OriginalAccountModelEgress(OWNER,GENERATION,()->FIXTURE_TOKEN,
+                     exchange->{
+                         Socket raw=new Socket();exchange.ownConnection(raw);
+                         raw.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),listener.getLocalPort()),2000);
+                         return OriginalAccountModelEgress.authenticateTls(exchange,raw,tls.getSocketFactory());
+                     });
+                 AccountModelWire wire=new AccountModelWire((op,body)->begin(egress,op,body),(type,id,bytes)->{
+                     output.writeByte(type);output.writeInt(id);output.writeInt(bytes.length);output.write(bytes);output.flush();
+                     if(type==AccountModelWire.BODY&&id==2)firstFrame.countDown();
+                 },()->admission.incrementAndGet()>1)) {
+                Future<?> piping=tasks.submit(()->{
+                    for(;;){
+                        final int type;
+                        try{type=input.readUnsignedByte();}catch(EOFException ended){return null;}
+                        int id=input.readInt(),length=input.readInt();
+                        if(length<0||length>HttpProcessTransport.CHUNK)throw new IOException("wire_test_frame_bound");
+                        byte[] payload=new byte[length];input.readFully(payload);wire.accept(type,id,payload);
+                    }
+                });
+                yes(child.waitFor(12,TimeUnit.SECONDS)&&child.exitValue()==0,"node_wire_control_exit");
+                piping.get(3,TimeUnit.SECONDS);upstream.get(3,TimeUnit.SECONDS);
+                yes(admission.get()==3,"wire_denial_then_two_requests");
+            } finally { if(child.isAlive())child.destroyForcibly(); }
+        }
+        System.out.println("ORIGINAL_ACCOUNT_MODEL_NODE_PIPE_STREAM_CANCEL_AND_DENIAL=PASS_HOST");
+    }
+
     public static void main(String[] args) throws Exception {
+        String originalSigner="90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8";
+        yes(P50OriginalNodeFixedChild.releaseSignerMatches("com.dsh.android",originalSigner),"original_signer_retained");
+        yes(!P50OriginalNodeFixedChild.releaseSignerMatches("com.dsh.android.next",originalSigner),"next_never_accepts_original_signer");
+        yes(!P50OriginalNodeFixedChild.releaseSignerMatches("com.dsh.p51.networkprobe",originalSigner),"test_never_grants_release_identity");
         char[] password = "disposable-egress-fixture".toCharArray();
         KeyStore keys = KeyStore.getInstance("PKCS12");
         try (InputStream file = Files.newInputStream(Paths.get(args[0]))) { keys.load(file, password); }
@@ -251,6 +315,7 @@ public final class OriginalAccountModelEgressTest {
                     denied("MODEL_TRANSPORT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
                 }
             });
+            if(args.length==3)wireControl(tls,tasks,args[1],args[2]);
         } finally { tasks.shutdownNow(); }
         System.out.println("ORIGINAL_ACCOUNT_MODEL_TLS_SCOPE_STREAM_CANCEL_AND_NEGATIVES=PASS_HOST checks=" + checks);
     }

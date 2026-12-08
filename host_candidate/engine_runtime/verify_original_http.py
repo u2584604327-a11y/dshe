@@ -142,8 +142,11 @@ def main():
                         '-storepass', 'disposable-egress-fixture', '-keypass', 'disposable-egress-fixture',
                         '-dname', 'CN=local model transport fixture', '-ext', 'SAN=dns:api.deepseek.com',
                         '-noprompt'], check=True, capture_output=True, timeout=15)
+        model_peer=work/'model-wire-peer.mjs'
+        model_peer.write_text((ROOT/'account_model_wire.mjs').read_text()+'\n'+
+                              (ROOT/'test/account_model_wire_peer.mjs').read_text())
         subprocess.run(['java', '-cp', classpath, 'com.dsh.android.engine.OriginalAccountModelEgressTest',
-                        str(tls_fixture)], check=True, timeout=25)
+                        str(tls_fixture),node,str(model_peer)], check=True, timeout=40)
         subprocess.run(['java','-cp',classpath,'com.dsh.android.p50.MainStartupDeadlineTest',node],
                        check=True,timeout=15)
         # Independent old-order counterfactual: keep the current implementation
@@ -163,6 +166,7 @@ def main():
         print('HTTP_EOF_WAIT_BEFORE_STDIN_CLOSE_FALSE_DENY=REPRODUCED_COUNTERFACTUAL')
         verify_snapshot_lock_reproduction(work)
         subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.DurableSessionSnapshotTest'],check=True,timeout=25)
+        subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.StandaloneBackupImportTest'],check=True,timeout=15)
         # Main-profile-only extension; approved HTTP/native bootstraps below
         # remain byte-identical. These are real host pipes and durable files,
         # synthetic snapshots, never Android/original-main acceptance.
@@ -223,6 +227,8 @@ def main():
                 'process.dlopen=' not in main_source,'MAIN_BOOTSTRAP_CONTAINS_HOST_TEST_ESCAPE')
         main_file=work/'original-main.mjs';main_file.write_text(main_source)
         subprocess.run([node,'--check',str(main_file)],check=True,timeout=10)
+        next_file=work/'standalone-main.mjs';next_file.write_bytes(original_main(args.apk.resolve(),model=True))
+        subprocess.run([node,'--check',str(next_file)],check=True,timeout=10)
         spy=(ROOT/'test/host_main_native_control.mjs').read_text()
         control=work/'original-main-host-control.mjs'
         control_source=once(main_source,'  const pageSize=4096;',spy+'\n  const pageSize=4096;')

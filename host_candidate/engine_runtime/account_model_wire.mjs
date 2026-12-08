@@ -1,0 +1,134 @@
+// Kept inside the authenticated profile transport. No URL or auth header is sent to Android.
+function createAccountModelWire(sendFrame) {
+  const BEGIN=29, UPLOAD=30, COMMIT=31, CANCEL=32, PULL=33;
+  const HEADERS=34, BODY=35, END=36, ERROR=37, UPLOAD_READY=38;
+  const decode=new TextDecoder('utf-8',{fatal:true});
+  let nextId=0, current, closed=false;
+
+  function fault(code) { return Object.assign(new Error(code),{code}); }
+  function finish(request,cause,notify=false) {
+    if(current!==request)return;
+    current=undefined;
+    request.signal?.removeEventListener('abort',request.abort);
+    clearTimeout(request.timer);
+    if(cause){
+      request.admitted.reject(cause);
+      request.response.reject(cause);
+      request.controller?.error(cause);
+    }else request.controller?.close();
+    request.waiting?.resolve();
+    if(notify&&!closed){try{sendFrame(CANCEL,request.id);}catch{/* The pipe owner handles disconnection. */}}
+  }
+  function apply(frame) {
+    const {type,id,length,data}=frame;
+    if(type<HEADERS||type>UPLOAD_READY)return false;
+    if(id<=0||id>nextId)throw fault('E_DSH_MODEL_WIRE_ID');
+    const request=current;
+    if(request?.id!==id){if(type===BODY)data.fill(0);return true;}
+    switch(type){
+      case UPLOAD_READY:
+        if(length||request.accepted)throw fault('E_DSH_MODEL_WIRE_UPLOAD');
+        request.accepted=true;
+        request.admitted.resolve();
+        return true;
+      case HEADERS: {
+        if(!request.committed||request.controller||length<8)throw fault('E_DSH_MODEL_WIRE_HEADERS');
+        const status=data.readUInt16BE(0);
+        if(status<200||status>599||status===204||status===205||status===304)throw fault('E_DSH_MODEL_WIRE_STATUS');
+        let offset=2;
+        const headers=new Headers();
+        for(const name of ['content-type','retry-after','request-id']){
+          if(offset+2>length)throw fault('E_DSH_MODEL_WIRE_HEADERS');
+          const size=data.readUInt16BE(offset);offset+=2;
+          if(size>4096||offset+size>length)throw fault('E_DSH_MODEL_WIRE_HEADERS');
+          if(size)headers.set(name,decode.decode(data.subarray(offset,offset+size)));
+          offset+=size;
+        }
+        if(offset!==length)throw fault('E_DSH_MODEL_WIRE_HEADERS');
+        clearTimeout(request.timer);
+        const body=new ReadableStream({
+          start(controller){request.controller=controller;},
+          pull(){
+            request.waiting=Promise.withResolvers();
+            sendFrame(PULL,id);
+            return request.waiting.promise;
+          },
+          cancel(){
+            // The stream is already cancelled by the consumer.
+            request.controller=undefined;
+            finish(request,fault('MODEL_CANCELLED'),true);
+          }
+        },{highWaterMark:0});
+        request.response.resolve(new Response(body,{status,headers}));
+        return true;
+      }
+      case BODY: {
+        if(!request.waiting||!request.controller||!length)throw fault('E_DSH_MODEL_WIRE_BODY');
+        const waiting=request.waiting;
+        request.waiting=undefined;
+        const bytes=Uint8Array.from(data);data.fill(0);
+        request.controller.enqueue(bytes);
+        waiting.resolve();
+        return true;
+      }
+      case END:
+        if(length||!request.controller||!request.waiting)throw fault('E_DSH_MODEL_WIRE_END');
+        finish(request);
+        return true;
+      case ERROR: {
+        const code=decode.decode(data);
+        if(!/^MODEL_[A-Z_]{1,48}$/u.test(code))throw fault('E_DSH_MODEL_WIRE_ERROR');
+        finish(request,fault(code));
+        return true;
+      }
+      default: throw fault('E_DSH_MODEL_WIRE_FRAME');
+    }
+  }
+  async function request(operation,bytes,signal) {
+    if(closed||current||nextId>=0x7fffffff)throw fault('MODEL_WIRE_UNAVAILABLE');
+    if(signal?.aborted)throw signal.reason;
+    const active={id:++nextId,signal,admitted:Promise.withResolvers(),response:Promise.withResolvers()};
+    // Either phase may fail before its promise is first awaited.
+    active.admitted.promise.catch(()=>{});
+    active.response.promise.catch(()=>{});
+    active.abort=()=>finish(active,signal.reason??fault('MODEL_CANCELLED'),true);
+    current=active;
+    signal?.addEventListener('abort',active.abort,{once:true});
+    active.timer=setTimeout(()=>finish(active,fault('MODEL_WIRE_TIMEOUT'),true),20000);
+    try{
+      const metadata=Buffer.alloc(5);metadata[0]=operation;metadata.writeUInt32BE(bytes.length,1);
+      sendFrame(BEGIN,active.id,metadata);
+      await active.admitted.promise;
+      if(current!==active) return await active.response.promise;
+      for(let offset=0;offset<bytes.length;offset+=16384){
+        if(current!==active)return await active.response.promise;
+        sendFrame(UPLOAD,active.id,bytes.subarray(offset,offset+16384));
+        if((offset&65535)===49152)await new Promise(resolve=>setImmediate(resolve));
+      }
+      if(current!==active)return await active.response.promise;
+      sendFrame(COMMIT,active.id);
+      active.committed=true;
+      return await active.response.promise;
+    }catch(cause){finish(active,cause,true);throw cause;}
+  }
+  return {apply,request,close(){closed=true;if(current)finish(current,fault('MODEL_PIPE_CLOSED'));}};
+}
+
+// Only audited DeepSeek adapter callsites receive this function. The reference
+// denotes the already-authorized launch; Android supplies the actual token.
+function createOriginalAccountFetch(modelWire) {
+  const catalog='https://api.deepseek.com/models';
+  const messages='https://api.deepseek.com/anthropic/v1/messages';
+  return async (url,options)=>{
+    const route=url===catalog&&options?.method==='GET'?0:url===messages&&options?.method==='POST'?1:-1;
+    const token=new Headers(options?.headers).get('x-dsh-auth-token');
+    if(route<0||options?.redirect!=='error'||token!=='dsh-host-grant-reference'||
+       (route===0&&options.body!=null)||(route===1&&typeof options.body!=='string'))
+      throw Object.assign(new Error('MODEL_ROUTE_OR_GRANT_REQUIRED'),{code:'MODEL_ROUTE_OR_GRANT_REQUIRED'});
+    const length=route?Buffer.byteLength(options.body):0;
+    if(length>8*1024*1024||(route===1&&length===0))throw new RangeError('MODEL_REQUEST_BOUND');
+    const body=route?Buffer.from(options.body):Buffer.alloc(0);
+    try{return await modelWire.request(route,body,options.signal);}
+    finally{body.fill(0);}
+  };
+}

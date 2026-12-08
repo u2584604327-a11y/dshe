@@ -101,6 +101,10 @@ final class DurableSessionSnapshot implements AutoCloseable {
     ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);out.writeBytes("DSHFS001");out.writeInt(2);
     for(String name:new String[]{"/dsh-home","/dsh-workspace"}){byte[] encoded=name.getBytes("UTF-8");out.writeShort(encoded.length);out.write(encoded);out.writeByte(1);out.writeShort(0700);out.writeLong(0);out.writeInt(0);}return bytes.toByteArray();
   }
+  synchronized long commitInitialImport(byte[] input)throws IOException{
+    if(launchOwner!=null)throw new IOException("NEXT_IMPORT_DESTINATION_ACTIVE");
+    return commit(0,input);
+  }
   synchronized long commit(long expectedVersion,byte[] input)throws IOException{
     alive();if(expectedVersion!=version||version==Long.MAX_VALUE)throw new IOException("STORE_STALE_VERSION");
     if(input==null||input.length>SessionSnapshotCodec.MAX_BYTES)throw new IOException("STORE_PAYLOAD_BOUND");

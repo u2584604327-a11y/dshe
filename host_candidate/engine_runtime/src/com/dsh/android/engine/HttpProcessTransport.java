@@ -67,6 +67,8 @@ final class HttpProcessTransport extends Process implements Closeable {
   private volatile InputStream verifiedMainOutput;
   private OriginalAccountModelEgress accountModelEgress;
   private boolean accountModelEgressInstalled;
+  private final AccountModelWire modelWire=new AccountModelWire(this::openAccountModelRequest,this::send,
+      this::hasAccountModelGrant);
   private static final class Frame {
     final int type,id;final byte[] data;
     Frame(int type,int id,byte[] data){this.type=type;this.id=id;this.data=data;}
@@ -136,6 +138,7 @@ final class HttpProcessTransport extends Process implements Closeable {
       deadlines.schedule(()->{if(!listenSeen)fail("LISTEN_DEADLINE");},90,TimeUnit.SECONDS);
       deadlines.scheduleWithFixedDelay(()->{
         long now=System.nanoTime();for(Peer peer:peers.values())if(peer.writeStarted>0&&now-peer.writeStarted>TimeUnit.SECONDS.toNanos(60))peer.close(true);
+        try{modelWire.expireUpload(now);}catch(IOException unavailable){fail("MODEL_WIRE_OUTPUT");}
         synchronized(snapshotLock){if(snapshotIncoming!=null&&now-snapshotDeadline>=0)fail("STORE_WIRE_TIMEOUT");}
       },1,1,TimeUnit.SECONDS);
       thread("dsh-app-stdout",()->logs[0].run());if(!mergedError)thread("dsh-app-stderr",()->logs[1].run());
@@ -192,8 +195,19 @@ final class HttpProcessTransport extends Process implements Closeable {
   }
   synchronized OriginalAccountModelEgress.Exchange openAccountModelRequest(
       OriginalAccountModelEgress.Operation operation,byte[] json)throws IOException {
-    if(accountModelEgress==null||!hasCurrentReadyProof())throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
+    if(!hasAccountModelGrant())throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
     return accountModelEgress.begin(launchOwner,ownerEpoch,operation,json);
+  }
+  private synchronized boolean hasAccountModelGrant(){
+    return accountModelEgress!=null&&accountModelEgress.isFor(launchOwner,ownerEpoch)&&hasCurrentReadyProof();
+  }
+  void revokeAccountModelGrant(OriginalAccountModelEgress exact){
+    synchronized(this){
+      if(accountModelEgress!=exact)return;
+      accountModelEgress=null;
+    }
+    try{modelWire.revokeGrant();}
+    catch(IOException expired){fail("MODEL_WIRE_OUTPUT");}
   }
   String failure(){return failure+"/"+peerFault;}
   boolean awaitListening(long timeout,TimeUnit unit)throws InterruptedException{return listened.await(timeout,unit)&&accepting.get()&&!closed.get();}
@@ -214,7 +228,7 @@ final class HttpProcessTransport extends Process implements Closeable {
         if(sending==Long.MAX_VALUE)throw new IOException("SEQUENCE_EXHAUSTED");
         byte[] header=ByteBuffer.allocate(21).putInt(0x44484631).put((byte)frame.type).putLong(++sending).putInt(frame.id).putInt(frame.data.length).array();
         try{output.write(header);output.write(mac((byte)'H',header,frame.data));output.write(frame.data);output.flush();}
-        finally{if(frame.type==FS_INIT_DATA)Arrays.fill(frame.data,(byte)0);}
+        finally{if(frame.type==FS_INIT_DATA||frame.type==AccountModelWire.BODY)Arrays.fill(frame.data,(byte)0);}
       }
     }catch(Exception error){if(!closed.get()&&!peerFinished.get()&&!peerEof.get())fail("WRITE_TRANSPORT");}
   }
@@ -230,6 +244,9 @@ final class HttpProcessTransport extends Process implements Closeable {
         if(!MessageDigest.isEqual(signature,mac((byte)'N',header,data)))throw new IOException("FRAME_AUTH");
         if(peerFinished.get())throw new IOException("FRAME_AFTER_FINISH");
         received=seq;
+        if(type>=AccountModelWire.BEGIN&&type<=AccountModelWire.PULL){
+          try{modelWire.accept(type,id,data);}finally{Arrays.fill(data,(byte)0);}continue;
+        }
         if(type==FS_BEGIN||type==FS_DATA||type==FS_COMMIT){try{receiveSnapshot(type,id,data);}finally{Arrays.fill(data,(byte)0);}continue;}
         if(type==LISTEN){
           if(id!=0||length!=4||integer(data)!=port()||listenSeen||stopping.get()||!accepting.compareAndSet(false,true))throw new IOException("LISTEN_REPLAY");
@@ -521,6 +538,7 @@ final class HttpProcessTransport extends Process implements Closeable {
       egress=accountModelEgress;accountModelEgress=null;
     }
     if(egress!=null)egress.close();
+    modelWire.close();
   }
   private void stopListener(){
     revokeReady();
@@ -528,7 +546,7 @@ final class HttpProcessTransport extends Process implements Closeable {
     for(Peer peer:peers.values())peer.close(false);
   }
   private void fail(String category){synchronized(this){if(closed.get()||!failure.equals("NONE"))return;failure=category;}close();}
-  private void discardFrames(){Frame frame;while((frame=writes.poll())!=null)if(frame.type==FS_INIT_DATA)Arrays.fill(frame.data,(byte)0);}
+  private void discardFrames(){Frame frame;while((frame=writes.poll())!=null)if(frame.type==FS_INIT_DATA||frame.type==AccountModelWire.BODY)Arrays.fill(frame.data,(byte)0);}
   @Override public void close(){
     synchronized(this){
       if(!closed.compareAndSet(false,true))return;

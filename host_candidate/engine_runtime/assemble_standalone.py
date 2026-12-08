@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Assemble the unsigned Next source candidate using the staged strict DEX.
+
+This local/CI command has no signing or release capability.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from build_original_main_bootstrap import build
+from prepare_native_http import embed as embed_native
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import p49_original_node_stage as node_stage
+
+ORIGINAL_CERTIFICATE = '90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8'
+
+def verify_payload(original, candidate, replacements):
+    with zipfile.ZipFile(original) as base, zipfile.ZipFile(candidate) as output:
+        names = output.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError('STANDALONE_DUPLICATE_APK_ENTRY')
+        for entry in base.infolist():
+            name = entry.filename
+            if name not in replacements and not signature_entry(name) and base.read(entry) != output.read(name):
+                raise ValueError('STANDALONE_ORIGINAL_ASSET_DRIFT')
+        if any(signature_entry(name) for name in names):
+            raise ValueError('STANDALONE_REUSED_SIGNATURE')
+
+
+def signature_entry(name):
+    return re.fullmatch(r'META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))', name, re.IGNORECASE) is not None
+
+
+def verify_signed(unsigned, signed, build_tools, expected):
+    # The release owner supplies the public fingerprint from their protected
+    # signing configuration. This verifier never accepts signing material.
+    if not re.fullmatch(r'[a-f0-9]{64}', expected) or expected == ORIGINAL_CERTIFICATE:
+        raise ValueError('STANDALONE_INDEPENDENT_CERTIFICATE_REQUIRED')
+    signatures = subprocess.check_output([build_tools / 'apksigner', 'verify', '--verbose', '--print-certs', signed], text=True)
+    signers = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$', signatures, re.MULTILINE)
+    if signers != [expected] or not all(re.search(rf'^Verified using v{scheme} scheme .*: true$', signatures,
+                                                re.MULTILINE) for scheme in (2, 3)):
+        raise ValueError('STANDALONE_CERTIFICATE_OR_SIGNATURE_SCHEME')
+    with zipfile.ZipFile(unsigned) as source, zipfile.ZipFile(signed) as result:
+        before = {entry for entry in source.namelist() if not signature_entry(entry)}
+        after = {entry for entry in result.namelist() if not signature_entry(entry)}
+        if len(set(result.namelist())) != len(result.namelist()) or before != after or any(
+                source.read(name) != result.read(name) for name in before):
+            raise ValueError('STANDALONE_SIGNED_PAYLOAD_CHANGED')
+    subprocess.run([build_tools / 'zipalign', '-c', '-P', '16', '4', signed], check=True)
+    require_package(signed, build_tools)
+    print('STANDALONE_V139_SIGNED_PAYLOAD_AND_CERTIFICATE=VERIFIED')
+    print('STANDALONE_V139_SIGNED_APK_SHA256=' + node_stage.hash_file(signed))
+
+
+def require_package(path, build_tools):
+    badging = subprocess.check_output([build_tools / 'aapt', 'dump', 'badging', path], text=True)
+    if not re.search(r"^package: name='com\.dsh\.android\.next' versionCode='139'", badging, re.MULTILINE):
+        raise ValueError('STANDALONE_APK_IDENTITY')
+
+
+def assemble(original, staged, output, build_tools):
+    if node_stage.hash_file(original) != node_stage.ORIGINAL_APK_SHA:
+        raise ValueError('STANDALONE_V138_SOURCE_HASH')
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    worker = staged / 'standalone-worker'
+    manifest = (worker / 'AndroidManifest.axml').read_bytes()
+    bootstrap=build(original,model=True)
+    supervisor=(Path(__file__).resolve().parents[1]/
+                'p50_original_arm64_node/android/com/dsh/android/p50/P50OriginalNodeFixedChild.java').read_text()
+    if f'STANDALONE_BOOTSTRAP_SHA="{hashlib.sha256(bootstrap).hexdigest()}"' not in supervisor:
+        raise ValueError('STANDALONE_BOOTSTRAP_PIN')
+    with zipfile.ZipFile(staged / 'owned-runtime.jar') as compiled, zipfile.ZipFile(original) as base:
+        if compiled.read('classes2.dex') != base.read('classes2.dex'):
+            raise ValueError('STANDALONE_SECONDARY_DEX_DRIFT')
+        replacements = {'AndroidManifest.xml': manifest, 'classes.dex': compiled.read('classes.dex')}
+        extras = {'classes3.dex': (worker / 'dex/classes.dex').read_bytes(),
+                  'assets/engine-next-main.mjs': bootstrap}
+        if extras.keys() & set(base.namelist()):
+            raise ValueError('STANDALONE_APK_ENTRY_COLLISION')
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix='standalone-apk-') as directory:
+            scratch = Path(directory)
+            raw = scratch / 'unsigned.apk'
+            with zipfile.ZipFile(raw, 'x') as dest:
+                for entry in base.infolist():
+                    if not signature_entry(entry.filename):
+                        content = replacements.get(entry.filename)
+                        dest.writestr(entry, base.read(entry) if content is None else content)
+                for name, payload in extras.items():
+                    dest.writestr(name, payload, compress_type=zipfile.ZIP_DEFLATED)
+            node_stage.prepare(original, scratch / 'node')
+            node_stage.embed(raw, scratch / 'node')
+            embed_native(original, raw)
+            aligned = scratch / 'aligned.apk'
+            subprocess.run([build_tools / 'zipalign', '-f', '-P', '16', '4', raw, aligned], check=True)
+            subprocess.run([build_tools / 'zipalign', '-c', '-P', '16', '4', aligned], check=True)
+            verify_payload(original, aligned, replacements)
+            with zipfile.ZipFile(aligned) as apk:
+                node_lock = json.loads(apk.read(node_stage.LOCK_PATH))
+                for member, expected in {node_stage.NODE: node_stage.NODE_SHA,
+                        **{lib['alias']: lib['sha256'] for lib in node_lock['libs']}}.items():
+                    if node_stage.hash_bytes(apk.read('lib/arm64-v8a/' + member)) != expected:
+                        raise ValueError('STANDALONE_ADDED_ELF_DRIFT')
+            require_package(aligned, build_tools)
+            # Atomic publish without overwriting another staged artifact.
+            output.hardlink_to(aligned)
+    print('STANDALONE_V139_UNSIGNED_APK_SHA256=' + node_stage.hash_file(output))
+    print('STANDALONE_V139_MODEL_BOOTSTRAP_SHA256=' + hashlib.sha256(extras['assets/engine-next-main.mjs']).hexdigest())
+    print('STANDALONE_V139=BLOCKED')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest='mode', required=True)
+    build_parser = modes.add_parser('assemble')
+    for name in ('original','staged','output','build_tools'):
+        build_parser.add_argument(name, type=Path)
+    verify_parser = modes.add_parser('verify-signed')
+    for name in ('unsigned','signed','build_tools'):
+        verify_parser.add_argument(name, type=Path)
+    verify_parser.add_argument('certificate_sha256')
+    args = parser.parse_args()
+    if args.mode == 'assemble':
+        assemble(args.original, args.staged, args.output, args.build_tools)
+    else:
+        verify_signed(args.unsigned, args.signed, args.build_tools, args.certificate_sha256)

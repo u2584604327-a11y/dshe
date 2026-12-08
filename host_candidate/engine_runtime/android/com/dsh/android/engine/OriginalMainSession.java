@@ -117,7 +117,7 @@ final class OriginalMainSession implements AutoCloseable {
     if(users==null||!users.isUserUnlocked())throw new IOException("MAIN_OWNER_USER_LOCKED");
     PackageInfo installed=OriginalRuntimeSource.installedBase(app);
     String packageName=app.getPackageName();
-    if(OriginalRuntimeSource.ORIGINAL_PACKAGE.equals(packageName)
+    if(P50OriginalNodeFixedChild.releaseIdentityProvisioned(packageName)
         &&(!"com.dsh.android.DshApplication".equals(app.getClass().getName())
             ||installed.getLongVersionCode()!=139))
       throw new IOException("MAIN_OWNER_ORIGINAL_VERSION");
@@ -142,7 +142,7 @@ final class OriginalMainSession implements AutoCloseable {
       Class<?> engine=Class.forName("com.dsh.android.EngineManager",false,context.getClassLoader());
       if(receiver==null||receiver.getClass()!=engine)
         throw new IOException("MAIN_OWNER_ENGINE_RECEIVER");
-      if(OriginalRuntimeSource.ORIGINAL_PACKAGE.equals(context.getPackageName())){
+      if(P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())){
         Object current=engine.getDeclaredMethod("access$getInstance$cp").invoke(null);
         Object owner=engine.getDeclaredMethod("access$getContext$p",engine).invoke(null,receiver);
         if(current!=receiver||owner!=context)throw new IOException("MAIN_OWNER_ENGINE_RECEIVER");
@@ -316,7 +316,7 @@ final class OriginalMainSession implements AutoCloseable {
    * before Binder CLAIM. The returned handle only needs to be closed on revocation. */
   java.io.Closeable authorizeAccountModel(OriginalAndroidWebLaunch owner,
       OriginalAccountModelEgress.Credential credential)throws IOException {
-    if(!OriginalRuntimeSource.ORIGINAL_PACKAGE.equals(context.getPackageName())||owner==null
+    if(!P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())||owner==null
         ||owner.engine!=receiver||!owner.unclaimedBy(context))
       throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
     requireReceiver();
@@ -328,7 +328,12 @@ final class OriginalMainSession implements AutoCloseable {
         accountModelOwner=owner;
         accountModelEgress=egress;
       }
-      return egress::close;
+      return ()->{
+        egress.close();
+        HttpProcessTransport active;
+        synchronized(this){active=accountModelEgress==egress?launchTransport:null;}
+        if(active!=null)active.revokeAccountModelGrant(egress);
+      };
     }catch(IOException|RuntimeException denied){egress.close();throw denied;}
   }
   synchronized boolean reserveHandoff(OriginalAndroidWebLaunch owner,P37RemoteProcess exact){

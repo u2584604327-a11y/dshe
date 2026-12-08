@@ -23,26 +23,41 @@ PYCODE
 python3 -B host_candidate/p50_original_arm64_node/verify_config_dex.py "$signed" "$DIR/owned-runtime.jar" --owner-bound "${@:3}"
 # Prepare the original identity's worker inputs separately from the ART jar.
 # Neither input is installable. The production owner remains a prerequisite.
-if test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 1; then
+if test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 1 || test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
     sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android 35 SDK is required}}"
     tools="$sdk/build-tools/35.0.0"
     stage="$DIR/original-worker"
+    manifest_mode=stage-original-worker
+    package_args=()
+    standalone_sources=()
+    if test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
+        test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 0
+        stage="$DIR/standalone-worker"
+        manifest_mode=stage-standalone-worker
+        package_args=(--rename-manifest-package com.dsh.android.next)
+        standalone_sources=(host_candidate/engine_runtime/android/com/dsh/android/engine/StandaloneBackupDocument.java)
+    fi
     mkdir "$stage" "$stage/classes" "$stage/dex"
-    python3 -B host_candidate/engine_runtime/main_manifest.py stage-original-worker \
+    python3 -B host_candidate/engine_runtime/main_manifest.py "$manifest_mode" \
         "$DIR/owned/AndroidManifest.xml" --output "$stage/AndroidManifest.xml"
     "$tools/aapt" package -f -M "$stage/AndroidManifest.xml" \
         -I "$sdk/platforms/android-35/android.jar" -I "$signed" \
         --min-sdk-version 26 --target-sdk-version 28 \
-        --version-code 139 --version-name 0.4.1 -F "$stage/manifest-only.zip"
+        --version-code 139 --version-name 0.4.1 "${package_args[@]}" -F "$stage/manifest-only.zip"
     unzip -p "$stage/manifest-only.zip" AndroidManifest.xml > "$stage/AndroidManifest.axml"
     source_roots="$(printf '%s\n' host_candidate/*/src host_candidate/*/android | paste -sd:)"
     javac --release 8 -cp "$sdk/platforms/android-35/android.jar" -sourcepath "$source_roots" \
         -d "$stage/classes" \
         host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainOwnerHandoff.java \
-        host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainIsolatedService.java
+        host_candidate/engine_runtime/android/com/dsh/android/engine/OriginalMainIsolatedService.java \
+        "${standalone_sources[@]}"
     jar cf "$stage/worker.jar" -C "$stage/classes" .
     "$tools/d8" --min-api 26 --lib "$sdk/platforms/android-35/android.jar" \
         --output "$stage/dex" "$stage/worker.jar"
     test -s "$stage/AndroidManifest.axml" && test -s "$stage/dex/classes.dex"
-    echo ORIGINAL_WORKER_V139_AXML_AND_DEX=STAGED_UNSIGNED_INPUTS
+    if test "$manifest_mode" = stage-standalone-worker; then
+        echo STANDALONE_WORKER_V139_AXML_AND_DEX=STAGED_UNSIGNED_INPUTS
+    else
+        echo ORIGINAL_WORKER_V139_AXML_AND_DEX=STAGED_UNSIGNED_INPUTS
+    fi
 fi

@@ -15,7 +15,7 @@ public final class OriginalMainIsolatedService extends Service {
     @Override public void handleMessage(Message message){
       boolean testPackage="com.dsh.p51.networkprobe".equals(getPackageName());
       if(message.sendingUid!=hostUid||!android.os.Process.isIsolated()
-          ||(!testPackage&&!"com.dsh.android".equals(getPackageName())))return;
+          ||(!testPackage&&!P50OriginalNodeFixedChild.releaseIdentityProvisioned(getPackageName())))return;
       Bundle data=message.getData();
       if(message.what==P48FixedIsolatedChild.START){
         if(used)return;

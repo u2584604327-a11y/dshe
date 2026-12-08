@@ -44,6 +44,10 @@ public final class P50OriginalNodeFixedChild {
   private static final String ORIGINAL_PACKAGE="com.dsh.android";
   private static final String ORIGINAL_CERTIFICATE=
       "90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8";
+  public static final String STANDALONE_PACKAGE="com.dsh.android.next";
+  // The release owner provisions the public fingerprint from its protected
+  // signer. CI fixture signing must never populate this production pin.
+  private static final String STANDALONE_CERTIFICATE="";
   private static final String NODE="libdshnode_p21_exec.so";
   private static final String APK_SHA=
       "3ca56655d79afc57431636e340823e7071bc830615ca615c485b0b9a30b6e3e5";
@@ -62,6 +66,7 @@ public final class P50OriginalNodeFixedChild {
   private boolean started;
   private WorkerPipes modulePipes;
   private boolean freshConfig,httpServices,webMainTest;
+  private boolean standaloneMain;
   private volatile MainStartupDeadline mainStartup;
 
   // Fixed supervisor diagnostics, never authority, paths or exception text.
@@ -117,7 +122,7 @@ public final class P50OriginalNodeFixedChild {
   public static P50OriginalNodeFixedChild originalWebMain(Context context,
       Messenger authenticatedHost,String session,WorkerPipes pipes) throws IOException {
     if(context==null||pipes==null||!Process.isIsolated()||Build.VERSION.SDK_INT<35
-        ||!ORIGINAL_PACKAGE.equals(context.getPackageName()))
+        ||!releaseIdentityProvisioned(context.getPackageName()))
       throw new SecurityException("P50_ORIGINAL_MAIN_WORKER_REQUIRED");
     ApplicationInfo app=context.getApplicationInfo();
     if(app==null||app.uid<=0||app.uid==Process.myUid()||app.sourceDir==null
@@ -128,16 +133,27 @@ public final class P50OriginalNodeFixedChild {
     // The isolated process cannot use a caller's package lookup as authority.
     PackageInfo apk=context.getPackageManager().getPackageArchiveInfo(
         app.sourceDir,PackageManager.GET_SIGNING_CERTIFICATES);
-    if(apk==null||!ORIGINAL_PACKAGE.equals(apk.packageName)||apk.getLongVersionCode()!=139
+    if(apk==null||!context.getPackageName().equals(apk.packageName)||apk.getLongVersionCode()!=139
         ||apk.signingInfo==null||apk.signingInfo.hasMultipleSigners())
       throw new SecurityException("P50_ORIGINAL_MAIN_APK_IDENTITY");
     Signature[] signers=apk.signingInfo.getApkContentsSigners();
     if(signers==null||signers.length!=1||signers[0]==null
-        ||!ORIGINAL_CERTIFICATE.equals(sha256Certificate(signers[0])))
+        ||!releaseSignerMatches(apk.packageName,sha256Certificate(signers[0])))
       throw new SecurityException("P50_ORIGINAL_MAIN_SIGNER");
     P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
     result.modulePipes=pipes;result.httpServices=true;result.webMainTest=true;
+    result.standaloneMain=STANDALONE_PACKAGE.equals(apk.packageName);
     return result;
+  }
+
+  public static boolean releaseIdentityProvisioned(String packageName) {
+    return ORIGINAL_PACKAGE.equals(packageName)||STANDALONE_PACKAGE.equals(packageName)
+        &&STANDALONE_CERTIFICATE.matches("[a-f0-9]{64}")&&!STANDALONE_CERTIFICATE.equals(ORIGINAL_CERTIFICATE);
+  }
+
+  public static boolean releaseSignerMatches(String packageName,String sha) {
+    return releaseIdentityProvisioned(packageName)
+        &&(ORIGINAL_PACKAGE.equals(packageName)?ORIGINAL_CERTIFICATE:STANDALONE_CERTIFICATE).equals(sha);
   }
 
   private static String sha256Certificate(Signature certificate) throws IOException {
@@ -414,7 +430,9 @@ public final class P50OriginalNodeFixedChild {
   }
   private String loadModuleBootstrap()throws Exception {
     byte[] bytes;
-    try(InputStream input=context.getAssets().open(webMainTest?"engine-original-main.mjs":httpServices?"engine-http-services.mjs":"p50-original-modules.mjs");
+    String asset=standaloneMain?"engine-next-main.mjs":webMainTest?"engine-original-main.mjs":
+        httpServices?"engine-http-services.mjs":"p50-original-modules.mjs";
+    try(InputStream input=context.getAssets().open(asset);
         ByteArrayOutputStream output=new ByteArrayOutputStream()) {
       byte[] chunk=new byte[4096];int n;
       while((n=input.read(chunk))!=-1) {
@@ -426,11 +444,13 @@ public final class P50OriginalNodeFixedChild {
     StringBuilder hash=new StringBuilder(64);
     for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))
       hash.append(String.format(Locale.ROOT,"%02x",b&255));
-    if(!(webMainTest?MAIN_TEST_BOOTSTRAP_SHA:httpServices?HTTP_BOOTSTRAP_SHA:MODULE_BOOTSTRAP_SHA).equals(hash.toString()))
+    if(!(standaloneMain?STANDALONE_BOOTSTRAP_SHA:webMainTest?MAIN_TEST_BOOTSTRAP_SHA:
+        httpServices?HTTP_BOOTSTRAP_SHA:MODULE_BOOTSTRAP_SHA).equals(hash.toString()))
       throw new SecurityException("P50_BOOTSTRAP_HASH_MISMATCH");
     return new String(bytes,StandardCharsets.UTF_8);
   }
   private static final String HTTP_BOOTSTRAP_SHA="c78ea5b631d5716d9cf3aa324613637f5a88919f0744058b382f4b8e503f30b1";
   private static final String MAIN_TEST_BOOTSTRAP_SHA="c25e4f8be63a7bc1a6b8d5ee114a6e81c5362febba3ab4c9387909b92cdafde3";
+  private static final String STANDALONE_BOOTSTRAP_SHA="6244554414cb3e16bb9b056d60459839e3bdf3dfc69ea7b005a65220e268975f";
   private static final String MODULE_BOOTSTRAP_SHA="bc0c4c874e617016de0bd909c7c665795a7d6ff728e8245677f4e71074bbf140";
 }
