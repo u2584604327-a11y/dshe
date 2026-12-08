@@ -68,3 +68,5 @@ unset password
 rm -f "$binding/temp.p12"
 "$BT/apksigner" verify "$binding/HOST-BINDING-EMULATOR-ONLY.apk"
 echo ORIGINAL_HOST_BINDING_EMULATOR_APK_WITHOUT_RUNTIME_ASSETS=PASS_BUILD
+bash host_candidate/p311_art_target/prepare_standalone_identity.sh "$SDK" "$BT" "$DIR/standalone-identity" \
+  .p43tmp/DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk "$DIR/owned/AndroidManifest.xml"

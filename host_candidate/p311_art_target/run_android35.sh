@@ -172,3 +172,4 @@ grep -E '^ORIGINAL_HOST_[A-Z_]+=[A-Z0-9_]+$' "$report" || true
 grep -Fxq ORIGINAL_HOST_FOREIGN_ENGINE_RECEIVER=DENY "$report"
 grep -Fxq ORIGINAL_HOST_TEST_PACKAGE_MODEL_SCOPE=DENY "$report"
 grep -Fxq ORIGINAL_HOST_PRIVATE_BIND_NO_UNOWNED_CHILD=PASS_EMULATOR "$report"
+bash host_candidate/p311_art_target/run_standalone_identity.sh "$SERIAL" .p311tmp/standalone-identity "$APP_UID"
