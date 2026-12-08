@@ -24,6 +24,8 @@ final class HttpProcessTransport extends Process implements Closeable {
   private static final int APPROVED_WORKSPACE_OVERLAY=131072;
   private static final int APPROVED_BROWSER_OVERLAY=262144;
   private static final int APPROVED_MOBILE_OVERLAY=524288;
+  private static final int APPROVED_NEXT_ACCOUNT=1048576;
+  private final boolean nextAccount;
   private static final int CLIENT_PLUGIN_DATA=15;
   static final int OPEN=1, DATA=2, END=3, CLOSE=4, ACK=5,
       APP_DATA=6, APP_END=7, LOG_ACK=8, SHUTDOWN=9, LOG_CLOSE=10;
@@ -102,10 +104,14 @@ final class HttpProcessTransport extends Process implements Closeable {
   }
   static HttpProcessTransport forOriginalWebLaunch(Process child,String session,long epoch,
       OriginalWebLaunch launch)throws IOException{
+    return forOriginalWebLaunch(child,session,epoch,launch,null,false);
+  }
+  static HttpProcessTransport forOriginalWebLaunch(Process child,String session,long epoch,
+      OriginalWebLaunch launch,OriginalAccountModelEgress egress,boolean nextAccount)throws IOException{
     if(launch==null)throw new IOException("MAIN_LAUNCH_CAPABILITY_REQUIRED");
     DurableSessionSnapshot store=launch.takeStore();
     try{
-      return new HttpProcessTransport(child,session,epoch,launch.port(),true,store,launch);
+      return new HttpProcessTransport(child,session,epoch,launch.port(),true,store,launch,egress,nextAccount);
     }catch(IOException|RuntimeException failure){
       try{store.close();}catch(IOException cleanup){failure.addSuppressed(cleanup);}
       throw failure;
@@ -113,11 +119,17 @@ final class HttpProcessTransport extends Process implements Closeable {
   }
   private HttpProcessTransport(Process authenticatedChild,String hostSession,long ownerEpoch,Integer requestedPort,
       boolean mergedError,DurableSessionSnapshot profileStore,OriginalWebLaunch launch)throws IOException{
+    this(authenticatedChild,hostSession,ownerEpoch,requestedPort,mergedError,profileStore,launch,null,false);
+  }
+  private HttpProcessTransport(Process authenticatedChild,String hostSession,long ownerEpoch,Integer requestedPort,
+      boolean mergedError,DurableSessionSnapshot profileStore,OriginalWebLaunch launch,
+      OriginalAccountModelEgress egress,boolean nextAccount)throws IOException{
     if(authenticatedChild==null||!authenticatedChild.isAlive()||hostSession==null||
        !hostSession.matches("[0-9a-f]{64}")||ownerEpoch<=0||
        (requestedPort==null?profileStore==null:requestedPort<0||requestedPort>65535))
       throw new IOException("AUTHENTICATED_RUNTIME_REQUIRED");
     child=authenticatedChild;launchOwner=launch;this.ownerEpoch=ownerEpoch;
+    this.nextAccount=nextAccount;
     this.profileStore=profileStore;this.mergedError=mergedError;
     mobilePlugin=launch==null?null:launch.mobile;browserPlugin=launch==null?null:launch.browser;
     session=new byte[32];for(int i=0;i<32;i++)session[i]=(byte)Integer.parseInt(hostSession.substring(i*2,i*2+2),16);
@@ -125,6 +137,8 @@ final class HttpProcessTransport extends Process implements Closeable {
     new SecureRandom().nextBytes(key);
     input=new DataInputStream(child.getInputStream());output=new DataOutputStream(child.getOutputStream());
     try{
+      if(nextAccount&&egress==null)throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
+      if(egress!=null)installAccountModelEgress(launch,egress);
       // Port 0 asks the kernel. An omitted flag binds the verified original
       // default without replacing that flag with an explicit value.
       listener.setReuseAddress(true);
@@ -132,6 +146,7 @@ final class HttpProcessTransport extends Process implements Closeable {
       output.writeBytes("DSHHTTP1");output.write(key);output.write(session);output.write(epochBytes);
       int wirePort=requestedPort==null?OMITTED_MAIN_PORT:requestedPort;
       if(launch!=null)wirePort|=APPROVED_WORKSPACE_OVERLAY|APPROVED_BROWSER_OVERLAY|APPROVED_MOBILE_OVERLAY;
+      if(nextAccount)wirePort|=APPROVED_NEXT_ACCOUNT;
       output.writeInt(wirePort);output.writeInt(listener.getLocalPort());output.flush();
       // Register deadlines before any reader can observe immediate child exit
       // and close this executor. Fast startup failure is a valid Process exit.
@@ -201,6 +216,12 @@ final class HttpProcessTransport extends Process implements Closeable {
   private synchronized boolean hasAccountModelGrant(){
     return accountModelEgress!=null&&accountModelEgress.isFor(launchOwner,ownerEpoch)&&hasCurrentReadyProof();
   }
+  private void revokeFromAccountWorker(int id,byte[] data)throws IOException{
+    if(!nextAccount||id!=0||data.length!=0)throw new IOException("MODEL_REVOKE_FRAME");
+    OriginalAccountModelEgress exact;
+    synchronized(this){exact=accountModelEgress;}
+    if(exact!=null)exact.signOut(launchOwner,ownerEpoch);
+  }
   void revokeAccountModelGrant(OriginalAccountModelEgress exact){
     synchronized(this){
       if(accountModelEgress!=exact)return;
@@ -247,6 +268,7 @@ final class HttpProcessTransport extends Process implements Closeable {
         if(type>=AccountModelWire.BEGIN&&type<=AccountModelWire.PULL){
           try{modelWire.accept(type,id,data);}finally{Arrays.fill(data,(byte)0);}continue;
         }
+        if(type==AccountModelWire.REVOKE_ACCOUNT){revokeFromAccountWorker(id,data);continue;}
         if(type==FS_BEGIN||type==FS_DATA||type==FS_COMMIT){try{receiveSnapshot(type,id,data);}finally{Arrays.fill(data,(byte)0);}continue;}
         if(type==LISTEN){
           if(id!=0||length!=4||integer(data)!=port()||listenSeen||stopping.get()||!accepting.compareAndSet(false,true))throw new IOException("LISTEN_REPLAY");

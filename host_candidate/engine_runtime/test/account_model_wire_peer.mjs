@@ -20,6 +20,20 @@ process.stdin.on('data',part=>{
   }
 });
 const accountFetch=createOriginalAccountFetch(wire);
+const key='deepseek-account-platform/default';
+const provider={
+  async readRecord(){return {kind:'grant',payload:{token:'worker-supplied-token'}};},
+  async modifyRecord(){throw Error('unexpected write');},
+  async deleteRecord(){throw Error('unexpected delete');}
+};
+const noAuthority={...provider};
+scopeOriginalPlatformGrant(noAuthority,key,{hostAccount:false,accountSignOut(){throw Error('guest logout');}});
+assert.equal(await noAuthority.readRecord(key),undefined);
+await assert.rejects(noAuthority.modifyRecord(key),{code:'MODEL_ACCOUNT_USE_ANDROID_SETTINGS'});
+let signOuts=0;
+scopeOriginalPlatformGrant(provider,key,{hostAccount:true,accountSignOut(){signOuts++;}});
+assert.equal((await provider.readRecord(key)).payload.token,'dsh-host-grant-reference');
+assert.equal((await provider.readRecord('other/key')).payload.token,'worker-supplied-token');
 const endpoint='https://api.deepseek.com/anthropic/v1/messages';
 const options={method:'POST',redirect:'error',headers:{'x-dsh-auth-token':'dsh-host-grant-reference'},body:'{}'};
 await assert.rejects(accountFetch('https://api.deepseek.com/anthropic/v1/files',options),{code:'MODEL_ROUTE_OR_GRANT_REQUIRED'});
@@ -36,6 +50,10 @@ const controller=new AbortController();
 const stopped=await accountFetch(endpoint,{...options,signal:controller.signal});
 const pending=stopped.body.getReader();
 assert.equal(new TextDecoder().decode((await pending.read()).value),'data: first\n\n');
+await provider.deleteRecord(key);
+await provider.deleteRecord(key);
+assert.equal(signOuts,1);
+assert.equal(await provider.readRecord(key),undefined);
 controller.abort();
 await assert.rejects(pending.read(),{name:'AbortError'});
 wire.close();

@@ -147,6 +147,8 @@ def main():
                               (ROOT/'test/account_model_wire_peer.mjs').read_text())
         subprocess.run(['java', '-cp', classpath, 'com.dsh.android.engine.OriginalAccountModelEgressTest',
                         str(tls_fixture),node,str(model_peer)], check=True, timeout=40)
+        subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.NextAccountProtocolTest'],
+                       check=True,timeout=10)
         subprocess.run(['java','-cp',classpath,'com.dsh.android.p50.MainStartupDeadlineTest',node],
                        check=True,timeout=15)
         # Independent old-order counterfactual: keep the current implementation

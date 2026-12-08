@@ -21,19 +21,21 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
     final ProcessBuilder original;
     final OriginalWebLaunch plan;
     final boolean nextWorkspace;
+    final NextPlatformAccount.Grant nextAccount;
     private final Context application;
     private final Path root;
     private boolean claimed;
     private boolean closed;
 
     private OriginalAndroidWebLaunch(Object engine, ProcessBuilder original, OriginalWebLaunch plan,
-            Context application, Path root, boolean nextWorkspace) {
+            Context application, Path root, boolean nextWorkspace, NextPlatformAccount.Grant nextAccount) {
         this.engine = engine;
         this.original = original;
         this.plan = plan;
         this.application = application;
         this.root = root;
         this.nextWorkspace = nextWorkspace;
+        this.nextAccount = nextAccount;
     }
 
     static OriginalAndroidWebLaunch prepare(Context host, Integer port, DurableSessionSnapshot approvedStore)
@@ -43,18 +45,18 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         }
         Context application = host.getApplicationContext();
         if (application == null) throw new SecurityException("MAIN_LAUNCH_TEST_OWNER_REQUIRED");
-        return prepareOwned(host, application, port, approvedStore, null);
+        return prepareOwned(host, application, port, approvedStore, null, null);
     }
 
     static OriginalAndroidWebLaunch prepareNext(NextLocalEngine.Workspace workspace, Object receiver)
             throws Exception {
         Context app = workspace.application;
         if (receiver != NextLocalEngine.engine(app)) throw new IOException("NEXT_LOCAL_RECEIVER");
-        return prepareOwned(app, app, null, workspace.snapshot, receiver);
+        return prepareOwned(app, app, workspace.port, workspace.snapshot, receiver, workspace.account);
     }
 
     private static OriginalAndroidWebLaunch prepareOwned(Context host, Context application, Integer port,
-            DurableSessionSnapshot approvedStore, Object receiver) throws Exception {
+            DurableSessionSnapshot approvedStore, Object receiver, NextPlatformAccount.Grant account) throws Exception {
         Path root = Files.createTempDirectory(host.getCacheDir().toPath(), "original-launch-");
         Path home = root.resolve("home"), dshHome = home.resolve(".dsh");
         Path patch = dshHome.resolve(OriginalWebLaunch.WORKSPACE_PATCH);
@@ -98,7 +100,7 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
                     browserPatch.toFile(), browserPatchBytes, browser);
             plan.bindStore(approvedStore);
             return new OriginalAndroidWebLaunch(receiver == null ? generator : receiver, original, plan,
-                    application, root, receiver != null);
+                    application, root, receiver != null, account);
         } catch (Exception | LinkageError failure) {
             try { removeLayout(root); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;

@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 final class AccountModelWire implements AutoCloseable {
     static final int BEGIN = 29, UPLOAD = 30, COMMIT = 31, CANCEL = 32, PULL = 33;
     static final int HEADERS = 34, BODY = 35, END = 36, ERROR = 37, UPLOAD_READY = 38;
+    static final int REVOKE_ACCOUNT = 39;
     private static final int MAX_UPLOAD = 8 * 1024 * 1024;
     private static final long UPLOAD_TIMEOUT = TimeUnit.SECONDS.toNanos(15);
     private static final byte[] EMPTY = new byte[0];
@@ -39,16 +40,21 @@ final class AccountModelWire implements AutoCloseable {
                 throw protocol();
             int operation = payload[0];
             int size = ByteBuffer.wrap(payload, 1, 4).getInt();
-            if ((operation == 0 && size != 0) || (operation == 1 && (size <= 0 || size > MAX_UPLOAD))
-                    || (operation != 0 && operation != 1)) throw protocol();
+            OriginalAccountModelEgress.Operation route;
+            switch(operation) {
+                case 0: route=OriginalAccountModelEgress.Operation.CATALOG; break;
+                case 1: route=OriginalAccountModelEgress.Operation.MESSAGES; break;
+                case 2: route=OriginalAccountModelEgress.Operation.PROFILE; break;
+                default: throw protocol();
+            }
+            if (operation == 1 ? (size <= 0 || size > MAX_UPLOAD) : size != 0) throw protocol();
             lastId = id;
             retiredUpload = 0;
             if (!authorized.getAsBoolean()) {
                 writer.send(ERROR, id, "MODEL_LAUNCH_SCOPE_REQUIRED".getBytes(StandardCharsets.US_ASCII));
                 return;
             }
-            current = new Request(id, operation == 0 ? OriginalAccountModelEgress.Operation.CATALOG
-                    : OriginalAccountModelEgress.Operation.MESSAGES, size);
+            current = new Request(id, route, size);
             writer.send(UPLOAD_READY, id, EMPTY);
             return;
         }

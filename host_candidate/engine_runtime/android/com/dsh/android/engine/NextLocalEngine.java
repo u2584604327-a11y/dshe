@@ -1,6 +1,7 @@
 package com.dsh.android.engine;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Process;
 import android.os.UserManager;
 
@@ -8,6 +9,9 @@ import com.dsh.p37.P37RemoteProcess;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -15,12 +19,20 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** The explicitly selected local workspace of the unlocked Next Android user. */
 final class NextLocalEngine {
     static final String PACKAGE = "com.dsh.android.next";
+    private static final ScheduledThreadPoolExecutor ACCOUNT_CHECKS = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "dsh-next-platform-profile-check");
+        thread.setDaemon(true);
+        return thread;
+    });
+    static { ACCOUNT_CHECKS.setRemoveOnCancelPolicy(true); }
     private static Generation active;
     private static boolean restartBlocked;
     private static String status = "本地工作区已停止";
@@ -28,10 +40,15 @@ final class NextLocalEngine {
     static final class Workspace implements AutoCloseable {
         final Context application;
         final DurableSessionSnapshot snapshot;
+        final NextPlatformAccount.Grant account;
+        final Integer port;
 
-        private Workspace(Context application, DurableSessionSnapshot snapshot) {
+        private Workspace(Context application, DurableSessionSnapshot snapshot, NextPlatformAccount.Grant account,
+                Integer port) {
             this.application = application;
             this.snapshot = snapshot;
+            this.account = account;
+            this.port = port;
         }
 
         @Override public void close() throws IOException { snapshot.close(); }
@@ -44,20 +61,56 @@ final class NextLocalEngine {
     }
 
     static Workspace openWorkspace(Context host) throws IOException {
-        Context app = requireHost(host);
+        return openWorkspace(requireHost(host), false, null);
+    }
+
+    private static Workspace openWorkspace(Context app, boolean guest, NextPlatformAccount.Grant account)
+            throws IOException {
         UserManager users = app.getSystemService(UserManager.class);
         long serial = users == null ? -1 : users.getSerialNumberForUser(Process.myUserHandle());
         if (serial < 0) throw new IOException("NEXT_LOCAL_ANDROID_USER");
+        if (guest) return new Workspace(app, DurableSessionSnapshot.temporaryGuest(), null, originPort(app, null));
+        if (account != null) {
+            if (account.application != app) throw new IOException("NEXT_ACCOUNT_WORKSPACE_OWNER");
+            account.currentToken();
+        }
         Path parent = app.getNoBackupFilesDir().toPath().toRealPath();
-        Path root = parent.resolve("next-local-workspace-v1");
+        String name = account == null ? "next-local-workspace-v1" : "next-account-v1-" + account.accountScope;
+        Path root = parent.resolve(name);
         try {
             Files.createDirectory(root, PosixFilePermissions.asFileAttribute(
                     PosixFilePermissions.fromString("rwx------")));
         } catch (FileAlreadyExistsException existing) {
             // The snapshot store checks the existing directory's canonical identity and permissions.
         }
-        byte[] scope = (PACKAGE + "/local-workspace/v1/" + serial).getBytes(StandardCharsets.UTF_8);
-        return new Workspace(app, new DurableSessionSnapshot(root, OriginalClientPlugin.sha(scope, scope.length)));
+        String scopeName = account == null ? "local-workspace/v1" : "account-workspace/v1/" + account.accountScope;
+        byte[] scope = (PACKAGE + "/" + scopeName + "/" + serial).getBytes(StandardCharsets.UTF_8);
+        Integer port = account == null ? null : originPort(app, account.accountScope);
+        return new Workspace(app, new DurableSessionSnapshot(root, OriginalClientPlugin.sha(scope, scope.length)), account, port);
+    }
+
+    /** Local web storage uses an origin including the port. Never give one to a different space. */
+    private static synchronized int originPort(Context app, String account) throws IOException {
+        SharedPreferences origins = app.getSharedPreferences("dsh_next_workspace_origins", Context.MODE_PRIVATE);
+        String entry = account == null ? null : "account_" + account;
+        int assigned = entry == null ? 0 : origins.getInt(entry, 0);
+        if (assigned != 0) {
+            if (assigned < 1024 || assigned > 65535 || !origins.getBoolean("port_" + assigned, false))
+                throw new IOException("NEXT_WORKSPACE_ORIGIN_RECORD");
+            return assigned;
+        }
+        for (int attempt = 0; attempt < 80; attempt++) {
+            try (ServerSocket available = new ServerSocket()) {
+                available.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), 0));
+                int port = available.getLocalPort();
+                if (port == HttpProcessTransport.ORIGINAL_WEB_DEFAULT_PORT || origins.contains("port_" + port)) continue;
+                SharedPreferences.Editor registration = origins.edit().putBoolean("port_" + port, true);
+                if (entry != null) registration.putInt(entry, port);
+                if (!registration.commit()) throw new IOException("NEXT_WORKSPACE_ORIGIN_STORAGE");
+                return port;
+            }
+        }
+        throw new IOException("NEXT_WORKSPACE_ORIGIN_UNAVAILABLE");
     }
 
     static Object engine(Context app) throws ReflectiveOperationException {
@@ -66,12 +119,24 @@ final class NextLocalEngine {
         return companion.getClass().getMethod("get", Context.class).invoke(companion, app);
     }
 
-    static synchronized boolean start(Context app) throws IOException {
+    static boolean start(Context app) throws IOException { return start(requireHost(app), false, null); }
+
+    static boolean startGuest(Context app) throws IOException { return start(requireHost(app), true, null); }
+
+    static boolean startAccount(Context app) throws IOException {
         Context verified = requireHost(app);
+        NextPlatformAccount.Grant grant = NextPlatformAccount.selected(verified);
+        if (grant == null) throw new IOException("NEXT_PLATFORM_ACCOUNT_REQUIRED");
+        return start(verified, false, grant);
+    }
+
+    private static synchronized boolean start(Context verified, boolean guest, NextPlatformAccount.Grant account)
+            throws IOException {
         if (restartBlocked) throw new IOException("NEXT_LOCAL_COROUTINE_STILL_RETIRING");
         if (active != null) return false;
-        active = new Generation(verified);
-        status = "正在启动本地工作区";
+        if (account != null) account.currentToken();
+        active = new Generation(verified, guest, account);
+        status = "正在启动" + active.label;
         new Thread(active::run, "dsh-next-local-engine").start();
         return true;
     }
@@ -81,24 +146,43 @@ final class NextLocalEngine {
     static synchronized void stop() {
         if (active == null || active.stopping) return;
         active.stopping = true;
-        status = "正在停止本地工作区";
+        status = "正在停止" + active.label;
         // Closing a pre-Ready session also unblocks a pending pipe transfer.
         OriginalMainSession starting = active.ready ? null : active.session;
         if (starting != null) new Thread(starting::close, "dsh-next-cancel-start").start();
     }
 
+    static synchronized void revokeAccount(NextPlatformAccount.Grant exact) {
+        if (active == null || active.account != exact) return;
+        stop();
+        OriginalMainSession session = active.session;
+        // Revoke a live transport immediately even if the engine's original stop takes longer.
+        if (active.ready && session != null)
+            new Thread(session::revokeAccountModel, "dsh-next-account-revoke").start();
+    }
+
     private static final class Generation {
         final Context app;
+        final boolean guest;
+        final NextPlatformAccount.Grant account;
+        final String label;
         volatile boolean stopping;
         volatile OriginalMainSession session;
         boolean ready;
         boolean retirementPending;
 
-        Generation(Context app) { this.app = app; }
+        Generation(Context app, boolean guest, NextPlatformAccount.Grant account) {
+            this.app = app;
+            this.guest = guest;
+            this.account = account;
+            label = guest ? "临时访客工作区" : account != null ? "账户工作区" : "本地工作区";
+        }
 
         void run() {
-            String terminal = "本地工作区已停止";
-            try (Workspace workspace = openWorkspace(app)) {
+            String terminal = label + "已停止";
+            try (Workspace workspace = openWorkspace(app, guest, account)) {
+                if (stopping) return;
+                if (account != null) NextPlatformAccount.verifyForLaunch(account);
                 if (stopping) return;
                 Object receiver = engine(app);
                 if (process(receiver) != null) throw new IOException("NEXT_LOCAL_RECEIVER_BUSY");
@@ -106,7 +190,9 @@ final class NextLocalEngine {
                      OriginalMainSession bound = new OriginalMainSession(app, receiver, null)) {
                     session = bound;
                     if (stopping) return;
+                    ScheduledFuture<?> profileCheck = null;
                     try {
+                        if (account != null) bound.authorizeAccountModel(launch, account);
                         bound.bind();
                         P37RemoteProcess child = bound.awaitChild(launch);
                         if (stopping) return;
@@ -118,14 +204,22 @@ final class NextLocalEngine {
                                 if (stopping) return;
                                 handoff.acceptOriginalReady(admitted);
                                 ready = true;
-                                status = "本地工作区已就绪";
+                                status = label + "已就绪";
                             }
+                        }
+                        if (account != null) {
+                            profileCheck = ACCOUNT_CHECKS.scheduleWithFixedDelay(() -> {
+                                if (stopping) return;
+                                try { NextPlatformAccount.verifyForLaunch(account); }
+                                catch (IOException unavailable) { /* Expiry already revokes the exact grant. */ }
+                            }, 2, 2, TimeUnit.MINUTES);
                         }
                         while (!stopping && !child.waitFor(250, TimeUnit.MILLISECONDS)) {
                             // Wait for either this generation's explicit stop or its real child exit.
                         }
-                        if (!stopping) terminal = "本地引擎已退出，可以重新启动";
+                        if (!stopping) terminal = label + "的引擎已退出";
                     } finally {
+                        if (profileCheck != null) profileCheck.cancel(false);
                         HttpProcessTransport owned = bound.ownedTransport();
                         try {
                             if (owned != null && process(receiver) == owned) {
@@ -149,7 +243,7 @@ final class NextLocalEngine {
                     }
                 }
             } catch (Exception | LinkageError denied) {
-                terminal = "本地工作区操作失败";
+                terminal = label + "操作失败";
             } finally {
                 synchronized (NextLocalEngine.class) {
                     active = null;

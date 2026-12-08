@@ -55,7 +55,9 @@ def build(model=False):
         base=once(base,'  if(acceptStorageFrame(frame))return;',
                   '  if(acceptStorageFrame(frame)||modelWire.apply(frame))return;')
         base=once(base,'reading, filesystem: Object.freeze(',
-                  'reading, accountFetch:createOriginalAccountFetch(modelWire), filesystem: Object.freeze(')
+                  'reading, accountFetch:createOriginalAccountFetch(modelWire),\n'
+                  '    accountSignOut(){sendProfileSync(39,0);},\n'
+                  '    filesystem: Object.freeze(')
         base=once(base,'    source.stop(cause);storageReady.reject(cause);',
                   '    modelWire.close();source.stop(cause);storageReady.reject(cause);')
         base=once(base,'storageDigest?.fill(0); source.stop();',

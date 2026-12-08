@@ -220,6 +220,36 @@ public final class OriginalAccountModelEgressTest {
 
         ExecutorService tasks = Executors.newCachedThreadPool();
         try {
+            AtomicInteger revoked = new AtomicInteger();
+            OriginalAccountModelEgress.Credential authorized = new OriginalAccountModelEgress.Credential() {
+                @Override public String currentToken() throws IOException {
+                    if (revoked.get() != 0) throw new IOException("MODEL_ACCOUNT_GRANT_CHANGED");
+                    return FIXTURE_TOKEN;
+                }
+                @Override public byte[] profileEnvelope() { return "{}".getBytes(StandardCharsets.US_ASCII); }
+                @Override public void rejected() { revoked.incrementAndGet(); }
+                @Override public void signOut() { revoked.incrementAndGet(); }
+            };
+            try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, authorized, blockedDialer);
+                 OriginalAccountModelEgress.Exchange profile = begin(egress, OriginalAccountModelEgress.Operation.PROFILE, EMPTY)) {
+                egress.signOut(new Object(), GENERATION);
+                egress.signOut(OWNER, GENERATION-1);
+                yes(revoked.get()==0,"foreign_owner_and_old_epoch_cannot_revoke");
+                yes("{}".equals(take(profile.start().body, 2)),"profile_uses_host_projection");
+                egress.signOut(OWNER, GENERATION);
+                denied("MODEL_ACCOUNT_GRANT_CHANGED", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+                yes(revoked.get()==1,"exact_owner_sign_out_revokes_model");
+            }
+            revoked.set(0);
+            withTls(tls, tasks, peer -> {
+                request(peer);
+                write(peer, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+            }, connector -> () -> {
+                try (OriginalAccountModelEgress egress = new OriginalAccountModelEgress(OWNER, GENERATION, authorized, connector)) {
+                    denied("MODEL_ACCOUNT_EXPIRED", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
+                    yes(revoked.get()==1,"provider_401_revokes_the_bound_credential");
+                }
+            });
             CountDownLatch allowSecond = new CountDownLatch(1);
             String first = "data: first\n\n", second = "data: second\n\n";
             withTls(tls, tasks, peer -> {

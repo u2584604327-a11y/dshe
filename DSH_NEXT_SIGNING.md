@@ -25,3 +25,5 @@ base64 -w0 < dsh-next.p12 | gh secret set DSH_NEXT_KEYSTORE_B64 \
 ```
 
 得到正式签名候选包的授权后，从受保护默认分支运行 **DSH Next protected APK signing**，输入已经审查的完整源码 SHA。签名 job 由 environment 审批后执行。候选产物包含 APK、源码和签名指纹记录、SHA256SUMS。正式发布仍需通过完整 ARM64 安装、运行、同签覆盖升级和其他发行门禁。
+
+如果仓库只有一位可审批的维护者，禁止自审的规则需要另一位授权审批人。Draft 阶段可由密钥持有人在可信电脑上审核指定提交、从该提交构建并核对未签名 APK 的 SHA-256，然后在本机运行 `sign_standalone.sh`。脚本仍会核对已提交的公开证书 pin、输入 SHA-256、签名后的 APK 内容及 v2/v3。长期密钥留在持有人电脑，候选包按完整应用验收流程处理。GitHub 的受保护签名流程继续保留原审批条件。

@@ -33,6 +33,11 @@ final class DurableSessionSnapshot implements AutoCloseable {
     final long version;final byte[] bytes;
     State(long version,byte[] bytes){this.version=version;this.bytes=bytes.clone();}
   }
+  /** A guest gets a new snapshot capability without a backing file or lock. */
+  static DurableSessionSnapshot temporaryGuest(){return new DurableSessionSnapshot();}
+  private DurableSessionSnapshot(){
+    rootKey=null;directory=null;lockChannel=null;lock=null;owner=null;pending=null;
+  }
   DurableSessionSnapshot(Path trustedPrivateRoot,String trustedOwner)throws IOException{
     if(trustedPrivateRoot==null||trustedOwner==null||!trustedOwner.matches("[0-9a-f]{64}"))throw new IOException("STORE_TRUSTED_OWNER");
     Path root=trustedPrivateRoot.toAbsolutePath().normalize();
@@ -109,6 +114,12 @@ final class DurableSessionSnapshot implements AutoCloseable {
     alive();if(expectedVersion!=version||version==Long.MAX_VALUE)throw new IOException("STORE_STALE_VERSION");
     if(input==null||input.length>SessionSnapshotCodec.MAX_BYTES)throw new IOException("STORE_PAYLOAD_BOUND");
     byte[] payload=input.clone();long next=version+1;
+    if(directory==null){
+      try{SessionSnapshotCodec.validate(payload);}
+      catch(IOException|RuntimeException invalid){Arrays.fill(payload,(byte)0);throw invalid;}
+      if(current!=null)Arrays.fill(current,(byte)0);
+      current=payload;version=next;return next;
+    }
     ByteBuffer encoded=ByteBuffer.allocate(84+payload.length);
     boolean renamed=false,created=false;
     try{
@@ -143,7 +154,9 @@ final class DurableSessionSnapshot implements AutoCloseable {
     if(owner==null||launchOwner!=owner)throw new IOException("STORE_LAUNCH_OWNER");
   }
   @Override public synchronized void close()throws IOException{
-    if(closed)return;closed=true;launchOwner=null;if(current!=null)Arrays.fill(current,(byte)0);Arrays.fill(owner,(byte)0);
+    if(closed)return;closed=true;launchOwner=null;if(current!=null)Arrays.fill(current,(byte)0);
+    if(directory==null)return;
+    Arrays.fill(owner,(byte)0);
     try{lock.release();}finally{try{lockChannel.close();}finally{try{directory.close();}finally{synchronized(OPEN_ROOTS){OPEN_ROOTS.remove(rootKey);}}}}
   }
 }

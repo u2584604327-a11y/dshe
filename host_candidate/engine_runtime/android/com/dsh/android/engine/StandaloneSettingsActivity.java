@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -20,12 +21,18 @@ public final class StandaloneSettingsActivity extends Activity {
     private static final int PICK_BACKUP = 892;
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView engineStatus;
-    private Button start, stop, importBackup;
+    private Button start, stop, importBackup, enterAccount, enterGuest, signIn, signOut;
     private boolean importing;
     private AlertDialog confirmation;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             engineStatus.setText(NextLocalEngine.status());
+            boolean login = NextPlatformAccount.signingIn();
+            boolean account = NextPlatformAccount.selected(getApplicationContext()) != null;
+            String signInLabel = login ? "取消 DeepSeek 登录" : account ? "切换 DeepSeek 账户" : "登录 DeepSeek";
+            if (!signInLabel.contentEquals(signIn.getText())) signIn.setText(signInLabel);
+            enterAccount.setEnabled(account && !importing);
+            signOut.setEnabled(account && !importing);
             main.postDelayed(this, 500);
         }
     };
@@ -46,7 +53,7 @@ public final class StandaloneSettingsActivity extends Activity {
         super.onCreate(state);
         try { NextLocalEngine.requireHost(this); }
         catch (IOException | RuntimeException denied) { finish(); return; }
-        setTitle("本地工作区与备份");
+        setTitle("工作区、账户与备份");
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(20 * getResources().getDisplayMetrics().density);
@@ -61,12 +68,57 @@ public final class StandaloneSettingsActivity extends Activity {
                 message("无法验证本地工作区身份");
             }
         });
-        stop = button(content, "停止本地工作区", NextLocalEngine::stop);
+        enterGuest = button(content, "启动临时访客工作区", () -> startSpace(true));
+        signIn = button(content, "登录 DeepSeek", this::signIn);
+        enterAccount = button(content, "启动账户工作区", () -> startSpace(false));
+        signOut = button(content, "退出 DeepSeek 账户", () -> {
+            NextPlatformAccount.signOut(getApplicationContext());
+            message("已撤销本机账户授权");
+        });
+        stop = button(content, "停止当前工作区", NextLocalEngine::stop);
         importBackup = button(content, "选择 v138 备份", () -> {
             try { startActivityForResult(StandaloneBackupDocument.picker(), PICK_BACKUP); }
             catch (RuntimeException unavailable) { message("无法打开系统文件选择器"); }
         });
-        setContentView(content);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        setContentView(scroll);
+    }
+
+    private void signIn() {
+        if (NextPlatformAccount.signingIn()) {
+            NextPlatformAccount.cancel();
+            return;
+        }
+        try {
+            NextPlatformAccount.begin(getApplicationContext(), browser -> main.post(() -> {
+                if (!browser.isCurrent()) return;
+                if (isDestroyed() || isFinishing()) {
+                    browser.cancel();
+                    return;
+                }
+                try { startActivity(new Intent(Intent.ACTION_VIEW, browser.uri).addCategory(Intent.CATEGORY_BROWSABLE)); }
+                catch (RuntimeException unavailable) {
+                    browser.cancel();
+                    message("无法打开浏览器");
+                }
+            }), accepted -> main.post(() -> {
+                if (!isDestroyed() && !isFinishing())
+                    message(accepted ? "DeepSeek 账户已授权，可以启动账户工作区" : "DeepSeek 登录未完成");
+            }));
+        } catch (IOException denied) {
+            message("无法启动 DeepSeek 登录");
+        }
+    }
+
+    private void startSpace(boolean guest) {
+        try {
+            Context app = getApplicationContext();
+            if (guest ? NextLocalEngine.startGuest(app) : NextLocalEngine.startAccount(app)) finish();
+            else message("请先停止当前工作区");
+        } catch (IOException denied) {
+            message("无法验证工作区授权");
+        }
     }
 
     @Override protected void onStart() {
@@ -158,6 +210,8 @@ public final class StandaloneSettingsActivity extends Activity {
     private void setImporting(boolean busy) {
         importing = busy;
         start.setEnabled(!busy);
+        enterGuest.setEnabled(!busy);
+        signIn.setEnabled(!busy);
         stop.setEnabled(!busy);
         importBackup.setEnabled(!busy);
     }

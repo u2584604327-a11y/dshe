@@ -234,14 +234,18 @@ final class OriginalMainSession implements AutoCloseable {
     }
     if(closed.get()||!ownsChild(exact))throw new IOException("MAIN_TEST_SESSION_CLOSED");
     launchPhase=LaunchPhase.LOOPBACK_TRANSPORT;
-    HttpProcessTransport transport=HttpProcessTransport.forOriginalWebLaunch(exact,session,epoch,launch.plan);
+    OriginalAccountModelEgress grant;
+    synchronized(this){
+      if(accountModelEgress!=null&&accountModelOwner!=launch)
+        throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
+      grant=accountModelEgress;
+    }
+    HttpProcessTransport transport=HttpProcessTransport.forOriginalWebLaunch(exact,session,epoch,launch.plan,
+        grant,launch.nextAccount!=null);
     try{
       synchronized(this){
         if(closed.get())throw new IOException("MAIN_TEST_SESSION_CLOSED");
-        if(accountModelEgress!=null){
-          if(accountModelOwner!=launch)throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
-          transport.installAccountModelEgress(launch.plan,accountModelEgress);
-        }
+        if(grant!=null&&!grant.isFor(launch.plan,epoch))throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
         launchTransport=transport;
       }
       return transport;
@@ -317,7 +321,8 @@ final class OriginalMainSession implements AutoCloseable {
    * before Binder CLAIM. The returned handle only needs to be closed on revocation. */
   java.io.Closeable authorizeAccountModel(OriginalAndroidWebLaunch owner,
       OriginalAccountModelEgress.Credential credential)throws IOException {
-    if(!P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())||owner==null||owner.nextWorkspace
+    if(!P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())||owner==null
+        ||(owner.nextWorkspace&&(owner.nextAccount==null||owner.nextAccount!=credential))
         ||owner.engine!=receiver||!owner.unclaimedBy(context))
       throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
     requireReceiver();
@@ -336,6 +341,15 @@ final class OriginalMainSession implements AutoCloseable {
         if(active!=null)active.revokeAccountModelGrant(egress);
       };
     }catch(IOException|RuntimeException denied){egress.close();throw denied;}
+  }
+  void revokeAccountModel(){
+    OriginalAccountModelEgress grant;
+    HttpProcessTransport transport;
+    synchronized(this){grant=accountModelEgress;transport=launchTransport;}
+    if(grant!=null){
+      grant.close();
+      if(transport!=null)transport.revokeAccountModelGrant(grant);
+    }
   }
   synchronized boolean reserveHandoff(OriginalAndroidWebLaunch owner,P37RemoteProcess exact){
     if(closed.get()||handoffOffered||!ownsChild(exact)||launchOwner!=owner)return false;

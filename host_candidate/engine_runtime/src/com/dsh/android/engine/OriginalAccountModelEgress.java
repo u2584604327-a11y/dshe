@@ -43,7 +43,8 @@ final class OriginalAccountModelEgress implements AutoCloseable {
 
     enum Operation {
         CATALOG("GET", "/models", "application/json"),
-        MESSAGES("POST", "/anthropic/v1/messages", "text/event-stream");
+        MESSAGES("POST", "/anthropic/v1/messages", "text/event-stream"),
+        PROFILE("GET", "/auth-api/v0/users/current", "application/json");
 
         final String method, path, accept;
         Operation(String method, String path, String accept) {
@@ -58,6 +59,9 @@ final class OriginalAccountModelEgress implements AutoCloseable {
     @FunctionalInterface
     interface Credential {
         String currentToken() throws IOException;
+        default byte[] profileEnvelope() throws IOException { throw new IOException("MODEL_PROFILE_UNAVAILABLE"); }
+        default void rejected() { }
+        default void signOut() throws IOException { throw new IOException("MODEL_SIGN_OUT_UNAVAILABLE"); }
     }
 
     @FunctionalInterface
@@ -94,7 +98,7 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             throws IOException {
         if (!isFor(exactOwner, exactGeneration))
             throw new IOException("MODEL_SCOPE_REVOKED_OR_FOREIGN");
-        if (operation == null || json == null || (operation == Operation.CATALOG && json.length > 0)
+        if (operation == null || json == null || (operation != Operation.MESSAGES && json.length > 0)
                 || (operation == Operation.MESSAGES && (json.length == 0 || json.length > MAX_REQUEST)))
             throw new IOException("MODEL_REQUEST_BOUND");
         long now = System.nanoTime();
@@ -111,6 +115,11 @@ final class OriginalAccountModelEgress implements AutoCloseable {
 
     synchronized boolean isFor(Object exactOwner, long exactGeneration) {
         return !revoked && owner == exactOwner && generation == exactGeneration;
+    }
+
+    void signOut(Object exactOwner, long exactGeneration) throws IOException {
+        if (!isFor(exactOwner, exactGeneration)) return;
+        credential.signOut();
     }
 
     @Override public void close() {
@@ -161,6 +170,11 @@ final class OriginalAccountModelEgress implements AutoCloseable {
                 // A stale grant must be denied even before DNS or TLS.
                 requireToken();
                 requireAlive();
+                if (operation == Operation.PROFILE) {
+                    byte[] profile = credential.profileEnvelope();
+                    if (profile == null || profile.length == 0 || profile.length > 65_536) throw badResponse();
+                    return controlResponse(profile);
+                }
                 Socket channel = connector.connect(this);
                 ownSocket(channel);
                 String token = requireToken();
@@ -191,8 +205,15 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             } finally { Arrays.fill(body, (byte) 0); }
         }
 
+        private Response controlResponse(byte[] body) {
+            return new Response(200, "application/json", null, null, new java.io.ByteArrayInputStream(body));
+        }
+
         private String requireToken() throws IOException {
-            String token = checkToken(credential.currentToken());
+            String selected;
+            try { selected = credential.currentToken(); }
+            catch (IOException revoked) { throw new ModelFailure("MODEL_ACCOUNT_GRANT_CHANGED"); }
+            String token = checkToken(selected);
             byte[] identity = fingerprint(token);
             try {
                 synchronized (OriginalAccountModelEgress.this) {
@@ -208,6 +229,10 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             String status = readLine(input, 2048);
             if (!status.matches("HTTP/1\\.[01] [2-5][0-9]{2}( .*)?")) throw badResponse();
             int code = Integer.parseInt(status.substring(9, 12));
+            if (code == 401) {
+                credential.rejected();
+                throw new ModelFailure("MODEL_ACCOUNT_EXPIRED");
+            }
             if (code >= 300 && code < 400) throw new ModelFailure("MODEL_REDIRECT_DENIED");
             Map<String, String> headers = readHeaders(input);
             String encoding = headers.get("content-encoding");

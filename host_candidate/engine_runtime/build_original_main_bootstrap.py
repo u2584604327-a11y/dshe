@@ -72,16 +72,20 @@ def build(apk, *, model=False):
     entry=once((ROOT/'original_main_entry.mjs').read_text(),'  // INSERT_ORIGINAL_MODULE_HOOKS',hooks)
     entry=once(entry,'  // INSERT_FIXED_ORIGINAL_NATIVE_MAPPING',native_overlay(apk).decode())
     if model:
+        transport=once(transport,'wirePort > 1048575', 'wirePort > 2097151')
+        transport=once(transport,'reading, accountFetch:', 'reading, hostAccount:(wirePort & 1048576)!==0, accountFetch:')
         entry=once(entry,'  const snapshot=await mainTransport.filesystem.ready;',
             '''  const originalFetch=globalThis.fetch;
   globalThis.fetch=function(input,options){
-    if(typeof input==='string' &&
-       (input==='https://api.deepseek.com/models'||input==='https://api.deepseek.com/anthropic/v1/messages') &&
-       options?.headers && new Headers(options.headers).get('x-dsh-auth-token')==='dsh-host-grant-reference')
+    if(options?.headers && new Headers(options.headers).get('x-dsh-auth-token')==='dsh-host-grant-reference')
       return mainTransport.accountFetch(input,options);
     return Reflect.apply(originalFetch,this,arguments);
   };
   const snapshot=await mainTransport.filesystem.ready;''')
+        entry=once(entry,'  const initialize=LocalCredentialProvider.prototype[Service.init];',
+            '''  scopeOriginalPlatformGrant(LocalCredentialProvider.prototype,
+    credentialKey("deepseek-account-platform","default"),mainTransport);
+  const initialize=LocalCredentialProvider.prototype[Service.init];''')
     plugins=(ROOT/'original_client_plugins.mjs').read_text()
     session_storage=(ROOT/'original_session_storage.mjs').read_text()
     return (prefix+"\nimport {randomBytes} from 'node:crypto';\nimport {EventEmitter} from 'node:events';\n"+

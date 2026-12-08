@@ -119,16 +119,40 @@ function createAccountModelWire(sendFrame) {
 function createOriginalAccountFetch(modelWire) {
   const catalog='https://api.deepseek.com/models';
   const messages='https://api.deepseek.com/anthropic/v1/messages';
+  const profile='https://platform.deepseek.com/auth-api/v0/users/current';
   return async (url,options)=>{
-    const route=url===catalog&&options?.method==='GET'?0:url===messages&&options?.method==='POST'?1:-1;
+    const route=url===catalog&&options?.method==='GET'?0:url===messages&&options?.method==='POST'?1:
+      url===profile&&options?.method==='GET'?2:-1;
     const token=new Headers(options?.headers).get('x-dsh-auth-token');
     if(route<0||options?.redirect!=='error'||token!=='dsh-host-grant-reference'||
-       (route===0&&options.body!=null)||(route===1&&typeof options.body!=='string'))
+       (route!==1&&options.body!=null)||(route===1&&typeof options.body!=='string'))
       throw Object.assign(new Error('MODEL_ROUTE_OR_GRANT_REQUIRED'),{code:'MODEL_ROUTE_OR_GRANT_REQUIRED'});
-    const length=route?Buffer.byteLength(options.body):0;
+    const length=route===1?Buffer.byteLength(options.body):0;
     if(length>8*1024*1024||(route===1&&length===0))throw new RangeError('MODEL_REQUEST_BOUND');
-    const body=route?Buffer.from(options.body):Buffer.alloc(0);
+    const body=route===1?Buffer.from(options.body):Buffer.alloc(0);
     try{return await modelWire.request(route,body,options.signal);}
     finally{body.fill(0);}
+  };
+}
+
+function scopeOriginalPlatformGrant(provider,key,transport) {
+  const {readRecord,modifyRecord,deleteRecord}=provider;
+  let current=transport.hostAccount;
+  provider.readRecord=function(record){
+    if(record!==key)return Reflect.apply(readRecord,this,arguments);
+    return Promise.resolve(current?{kind:'grant',payload:{
+      version:1,issuer:'https://platform.deepseek.com',token:'dsh-host-grant-reference'
+    }}:undefined);
+  };
+  provider.modifyRecord=function(record){
+    if(record!==key)return Reflect.apply(modifyRecord,this,arguments);
+    return Promise.reject(Object.assign(new Error('MODEL_ACCOUNT_USE_ANDROID_SETTINGS'),
+      {code:'MODEL_ACCOUNT_USE_ANDROID_SETTINGS'}));
+  };
+  provider.deleteRecord=async function(record){
+    if(record!==key)return Reflect.apply(deleteRecord,this,arguments);
+    if(!current)return;
+    current=false;
+    await transport.accountSignOut();
   };
 }

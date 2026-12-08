@@ -512,13 +512,27 @@ and checks the exact unsigned APK digest, the committed certificate pin, both AP
 signature schemes, package/ABI/version, alignment and payload equality. Follow
 [Next signing setup](../../DSH_NEXT_SIGNING.md) for one-time key provisioning.
 
-The model subprotocol carries two fixed operation codes on the authenticated
-engine pipe. The worker waits for admission before upload; the host releases
-one response chunk per pull and closes the exact exchange on cancel or grant
-revocation. The optional Next fetch adapter requires the launch's host-side
-grant reference. Issuing that reference from a verified real account/guest
-selection, enabling all three production P47 launch paths, and validating
-real Android model requests are separate pending integrations.
+Next starts Platform sign-in from native settings using the v138 DeepSeek PKCE
+endpoints. Android owns the verifier, loopback callback, exchange and bearer.
+It requires the live Platform profile's stable account ID before selecting the
+account and checks that identity again before launch. The account workspace is
+private to the Android user and keyed by the verified account ID. The grant is
+in memory, so process restart requires a new sign-in. The selected account's
+workspace survives that restart. A temporary guest has a fresh memory-only
+snapshot and separate loopback origin. Guests receive no model grant.
+
+The authenticated engine pipe carries fixed model-directory and Messages
+requests plus the sanitized host profile. The original JavaScript provider
+sees a launch reference for only the approved DeepSeek record. Local and guest
+workers cannot read or write that record. The host keeps the actual bearer and
+releases one response chunk per pull. Native sign-out, worker sign-out for the
+exact account launch, account switching, and a provider expiry response revoke
+the old grant and retire that engine generation. A separate authenticated
+sign-out frame can interrupt a streaming request.
+
+The sign-in bridge still needs full Android execution with a real account.
+DeepSeek wallet routes, custom providers, general proxy settings and release
+WebView/profile regression remain independent work.
 
 `StandaloneBackupDocument` takes a user-granted seekable SAF descriptor and
 passes it to the v138 export validator. `StandaloneBackupImport` prepares a
