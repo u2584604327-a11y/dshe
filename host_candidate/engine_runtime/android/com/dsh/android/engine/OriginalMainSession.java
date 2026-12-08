@@ -105,7 +105,7 @@ final class OriginalMainSession implements AutoCloseable {
     this.progress=progress;byte[] random=new byte[32];new SecureRandom().nextBytes(random);
     StringBuilder id=new StringBuilder();for(byte b:random)id.append(String.format(Locale.ROOT,"%02x",b&255));session=id.toString();Arrays.fill(random,(byte)0);
   }
-  private static Context verifyHost(Context host)throws IOException{
+  static Context verifyHost(Context host)throws IOException{
     if(host==null||Build.VERSION.SDK_INT<35||android.os.Process.isIsolated())
       throw new IOException("MAIN_OWNER_APP_REQUIRED");
     Context app=host.getApplicationContext();
@@ -218,6 +218,7 @@ final class OriginalMainSession implements AutoCloseable {
   String workerStdinTermination(){return workerStdinTermination;}
   String childState(){P37RemoteProcess child=process;return child==null?"NONE":child.terminalReason().name();}
   synchronized String transportFailure(){return launchTransport==null?"NONE/NONE":launchTransport.failure();}
+  synchronized HttpProcessTransport ownedTransport(){return launchTransport;}
   HttpProcessTransport openLaunchTransport(P37RemoteProcess exact,OriginalAndroidWebLaunch launch)throws IOException{
     synchronized(this){
       if(!ownsReservation(launch,exact))
@@ -316,7 +317,7 @@ final class OriginalMainSession implements AutoCloseable {
    * before Binder CLAIM. The returned handle only needs to be closed on revocation. */
   java.io.Closeable authorizeAccountModel(OriginalAndroidWebLaunch owner,
       OriginalAccountModelEgress.Credential credential)throws IOException {
-    if(!P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())||owner==null
+    if(!P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())||owner==null||owner.nextWorkspace
         ||owner.engine!=receiver||!owner.unclaimedBy(context))
       throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
     requireReceiver();

@@ -11,10 +11,11 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-/** One-use activation for the exact original receiver in the separate TEST APK. */
+/** One-use activation for the exact original receiver and admitted workspace. */
 public final class OriginalMainOwnerHandoff implements AutoCloseable {
     private static final Map<Object, OriginalMainOwnerHandoff> pending = new IdentityHashMap<>();
     private static final long MAX_AGE = TimeUnit.SECONDS.toNanos(12);
+    private static final ThreadLocal<OriginalMainOwnerHandoff> nextCoroutine = new ThreadLocal<>();
 
     static final class VerifiedLaunch {
         final HttpProcessTransport process;
@@ -76,13 +77,22 @@ public final class OriginalMainOwnerHandoff implements AutoCloseable {
         }
     }
 
-    /** Called by the guarded initial branch of the original TEST coroutine. */
+    Object nextCoroutineContext(ClassLoader loader) throws ReflectiveOperationException, IOException {
+        if (!owner.nextWorkspace) throw new IOException("NEXT_LOCAL_COROUTINE_OWNER");
+        return Class.forName("kotlinx.coroutines.ThreadContextElementKt", true, loader)
+                .getMethod("asContextElement", ThreadLocal.class, Object.class)
+                .invoke(null, nextCoroutine, this);
+    }
+
+    /** Called by the guarded initial branch of the original coroutine. */
     public static ProcessBuilder prepareOriginal(Object receiver) throws IOException {
         OriginalMainOwnerHandoff handoff;
         synchronized (pending) { handoff = pending.get(receiver); }
         if (handoff == null) throw new IOException("MAIN_OWNER_PRELAUNCH_NOT_ARMED");
         synchronized (handoff) {
             handoff.requireFresh();
+            if (handoff.owner.nextWorkspace && nextCoroutine.get() != handoff)
+                throw new IOException("NEXT_LOCAL_COROUTINE_OWNER");
             if (!handoff.session.ownsReservation(handoff.owner, handoff.child)) {
                 throw new IOException("MAIN_OWNER_CHILD_UNAVAILABLE");
             }

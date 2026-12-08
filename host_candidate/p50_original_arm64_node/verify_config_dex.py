@@ -19,7 +19,7 @@ import strict_dex as strict
 HOST_START = (b'Ljava/lang/ProcessBuilder;', b'start', (), b'Ljava/lang/Process;')
 
 
-def verify(original, candidate, startup_diagnostics=False, owned_ready=False, owner_bound=False):
+def verify(original, candidate, startup_diagnostics=False, owned_ready=False, owner_bound=False, next_settings=False):
     strict.logger.remove()
     with Path(original).open('rb') as source:
         strict.need(hashlib.file_digest(source, 'sha256').hexdigest() ==
@@ -40,6 +40,11 @@ def verify(original, candidate, startup_diagnostics=False, owned_ready=False, ow
             extras = extras | {diagnostics.OWNED_START, diagnostics.OWNED_PREPARE}
     else:
         edits, extras = {}, ()
+    if next_settings:
+        strict.need(owner_bound, 'NEXT_SETTINGS_OWNER_BOUND_REQUIRED')
+        import next_settings_dex as settings
+        strict.need(settings.METHOD not in edits, 'NEXT_SETTINGS_EDIT_COLLISION')
+        edits = {**edits, settings.METHOD: {settings.PC: (settings.BEFORE, settings.AFTER)}}
     outside_bridges = {key: calls for key, calls in edits.items() if key != strict.START}
     counts = strict.verify_signed_baseline(signed, current, outside_bridges, extras)
     old, new = strict.index(signed.dex), strict.index(current.dex)
@@ -90,6 +95,8 @@ def verify(original, candidate, startup_diagnostics=False, owned_ready=False, ow
         print('ORIGINAL_CONFIG_SIGNED_UNRELATED_METHODS=PASS count=' + str(counts['METHODS']))
         print('ORIGINAL_CONFIG_THREE_TARGET_METHODS_ONLY_TYPED_START_CHANGED=PASS')
     print('ORIGINAL_CONFIG_ART_AND_ENGINE_READY=NOT_ATTESTED')
+    if next_settings:
+        print('NEXT_SETTINGS_SINGLE_INVOKE_AND_ORIGINAL_FRAME=PASS_STATIC')
 
 
 if __name__ == '__main__':
@@ -100,9 +107,11 @@ if __name__ == '__main__':
     parser.add_argument('--startup-diagnostics', action='store_true')
     parser.add_argument('--owned-ready', action='store_true')
     parser.add_argument('--owner-bound', action='store_true')
+    parser.add_argument('--next-settings', action='store_true')
     args = parser.parse_args()
     args.owned_ready = args.owned_ready or args.owner_bound
-    verify(args.original, args.candidate, args.startup_diagnostics, args.owned_ready, args.owner_bound)
+    modes = (args.startup_diagnostics, args.owned_ready, args.owner_bound, args.next_settings)
+    verify(args.original, args.candidate, *modes)
     if args.negative_checks:
         with zipfile.ZipFile(args.candidate) as archive:
             payload = archive.read('classes.dex')
@@ -135,6 +144,10 @@ if __name__ == '__main__':
             'TRY_RANGE': (try_offset + 4, struct.pack('<H', shortened)),
             'UNRELATED_LITERAL': (literal, bytes([payload[literal] ^ 0x10])),
         }
+        if args.next_settings:
+            import next_settings_dex as settings
+            offset = methods[settings.METHOD].get_code().get_off() + 16 + settings.PC + 4
+            mutations['NEXT_SETTINGS_CONTEXT_REGISTER'] = (offset, bytes([payload[offset] ^ 0x10]))
         if args.startup_diagnostics or args.owned_ready:
             import original_startup_diagnostics as diagnostics
             helper = methods[diagnostics.REDACT]
@@ -183,9 +196,10 @@ if __name__ == '__main__':
                 with zipfile.ZipFile(negative, 'w') as archive:
                     archive.writestr('classes.dex', changed)
                 try:
-                    verify(args.original, negative, args.startup_diagnostics, args.owned_ready, args.owner_bound)
+                    verify(args.original, negative, *modes)
                 except strict.Deny as denied:
                     expected = {'STARTUP_HISTORY_REGISTER': 'P246_DENY_SIGNED_APPROVED_INVOKE',
+                                'NEXT_SETTINGS_CONTEXT_REGISTER': 'P246_DENY_SIGNED_APPROVED_INVOKE',
                                 'STARTUP_HELPER_BRANCH': 'P246_DENY_STARTUP_DIAGNOSTICS_HELPER_BODY',
                                 'OWNED_READY_PROCESS_REGISTER': 'P246_DENY_SIGNED_APPROVED_INVOKE',
                                 'ORIGINAL_OWNER_REGISTER': 'P246_DENY_OWNED_ENTRY_ORIGINAL_INSTRUCTION',

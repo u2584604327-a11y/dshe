@@ -12,6 +12,11 @@ apktool d -f -r --force-manifest "$signed" -o "$DIR/owned"
 python3 -B host_candidate/p40_exact_trampoline.py patch "$signed" "$DIR/owned" --report "$DIR/owned-p40.json"
 python3 -B host_candidate/p47_no_fallback/p47_gate.py patch "$DIR/owned"
 python3 -B host_candidate/engine_runtime/original_startup_diagnostics.py "$signed" "$DIR/owned" --owner-bound
+standalone_checks=()
+if test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
+    python3 -B host_candidate/engine_runtime/next_settings_dex.py "$DIR/owned"
+    standalone_checks=(--next-settings)
+fi
 apktool b "$DIR/owned" -o "$DIR/owned-build-only.apk"
 python3 - "$signed" "$DIR/owned-build-only.apk" "$DIR/owned-runtime.jar" <<'PYCODE'
 import sys, zipfile
@@ -20,7 +25,7 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2]) as sta
         out.writestr("classes.dex", staged.read("classes.dex"))
         out.writestr("classes2.dex", source.read("classes2.dex"))
 PYCODE
-python3 -B host_candidate/p50_original_arm64_node/verify_config_dex.py "$signed" "$DIR/owned-runtime.jar" --owner-bound "${@:3}"
+python3 -B host_candidate/p50_original_arm64_node/verify_config_dex.py "$signed" "$DIR/owned-runtime.jar" --owner-bound "${standalone_checks[@]}" "${@:3}"
 # Prepare the original identity's worker inputs separately from the ART jar.
 # Neither input is installable. The production owner remains a prerequisite.
 if test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 1 || test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
@@ -35,7 +40,7 @@ if test "${V139_STAGE_ORIGINAL_WORKER:-0}" = 1 || test "${V139_STAGE_STANDALONE_
         stage="$DIR/standalone-worker"
         manifest_mode=stage-standalone-worker
         package_args=(--rename-manifest-package com.dsh.android.next)
-        standalone_sources=(host_candidate/engine_runtime/android/com/dsh/android/engine/StandaloneBackupDocument.java)
+        standalone_sources=(host_candidate/engine_runtime/android/com/dsh/android/engine/StandaloneSettingsActivity.java)
     fi
     mkdir "$stage" "$stage/classes" "$stage/dex"
     python3 -B host_candidate/engine_runtime/main_manifest.py "$manifest_mode" \

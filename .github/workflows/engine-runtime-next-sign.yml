@@ -1,0 +1,104 @@
+name: DSH Next protected APK signing
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full reviewed SHA of the default branch
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: dsh-next-protected-signing
+  cancel-in-progress: false
+jobs:
+  build:
+    if: >-
+      github.repository == 'u2584604327-a11y/dshe' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.ref_protected &&
+      github.sha == inputs.source_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      unsigned_sha256: ${{ steps.build.outputs.unsigned_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify source, prepare strict DEX and build unsigned ARM64 APK
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          P47_NO_HOST_FALLBACK: '1'
+          P181_THREE_ORIGINAL_START_DENY: '1'
+          P51_SIDE_BY_SIDE: '0'
+          V139_STAGE_STANDALONE_WORKER: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B host_candidate/engine_runtime/assemble_standalone.py release-certificate
+          python3 -m pip install --no-cache-dir -r host_candidate/requirements.txt
+          sudo apt-get -qq update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y apktool
+          work=$(mktemp -d "$RUNNER_TEMP/next-source.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          gh release download dsh-baseline-v135dsh-baseline-v135 --repo "$GITHUB_REPOSITORY" \
+            --pattern DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk --dir "$work"
+          original="$work/DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk"
+          bash host_candidate/engine_runtime/prepare_owned_dex.sh "$original" "$work" --negative-checks
+          unsigned="$RUNNER_TEMP/dsh-next-unsigned.apk"
+          python3 -B host_candidate/engine_runtime/assemble_standalone.py assemble "$original" "$work" "$unsigned" \
+            "$ANDROID_HOME/build-tools/35.0.0"
+          read -r digest _ < <(sha256sum "$unsigned")
+          printf 'unsigned_sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: next-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/dsh-next-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: dsh-next-release-signing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: next-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/next-sign-input
+      - name: Sign the approved build and compare APK payloads
+        env:
+          DSH_NEXT_KEYSTORE_B64: ${{ secrets.DSH_NEXT_KEYSTORE_B64 }}
+          DSH_NEXT_KEYSTORE_PASSWORD: ${{ secrets.DSH_NEXT_KEYSTORE_PASSWORD }}
+          DSH_NEXT_UNSIGNED_SHA256: ${{ needs.build.outputs.unsigned_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/next-release"
+          cd "$RUNNER_TEMP/next-release"
+          printf 'SOURCE_SHA=%s\n' "$GITHUB_SHA" > SOURCE.txt
+          printf 'UNSIGNED_APK_SHA256=%s\n' "$DSH_NEXT_UNSIGNED_SHA256" >> SOURCE.txt
+          bash "$GITHUB_WORKSPACE/host_candidate/engine_runtime/sign_standalone.sh" \
+            "$RUNNER_TEMP/next-sign-input/dsh-next-unsigned.apk" DSH-Next-v139.apk \
+            "$ANDROID_HOME/build-tools/35.0.0" "$DSH_NEXT_UNSIGNED_SHA256" | tee -a SOURCE.txt
+          sha256sum DSH-Next-v139.apk > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: DSH-Next-v139-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/next-release/
+          if-no-files-found: error
+          retention-days: 7

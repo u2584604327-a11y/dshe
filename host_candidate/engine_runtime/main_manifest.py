@@ -16,6 +16,7 @@ LABEL='DSH Original Main TEST'
 VERSION='original-main-storage-test-3'
 ORIGINAL_PACKAGE='com.dsh.android'
 STANDALONE_PACKAGE='com.dsh.android.next'
+STANDALONE_SETTINGS='com.dsh.android.engine.StandaloneSettingsActivity'
 ORIGINAL_APPLICATION='com.dsh.android.DshApplication'
 WORKER_PROCESS=':main_isolated'
 WORKER_ATTRIBUTES={A+'name':SERVICE,A+'process':WORKER_PROCESS,
@@ -75,6 +76,10 @@ def standalone_worker_manifest(source):
             require(A+'taskAffinity' not in component.attrib and A+'targetActivity' not in component.attrib,
                     'STANDALONE_COMPONENT_SCOPE')
     require(A+'taskAffinity' not in app.attrib and A+'process' not in app.attrib,'STANDALONE_APPLICATION_SCOPE')
+    require(not any(component.get(A+'name')==STANDALONE_SETTINGS for component in app),
+            'STANDALONE_SETTINGS_COLLISION')
+    ET.SubElement(app,'activity',{A+'name':STANDALONE_SETTINGS,A+'exported':'false',
+                                 A+'directBootAware':'false'})
     app.set(A+'label','DSH Next')
     return ET.tostring(root,encoding='utf-8',xml_declaration=True)
 

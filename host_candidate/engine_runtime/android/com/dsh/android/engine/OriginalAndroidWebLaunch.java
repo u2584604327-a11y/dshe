@@ -15,23 +15,25 @@ import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.List;
 
-/** Prepares the reviewed original workspace launch subset in a fresh TEST owner. */
+/** Stages the reviewed original arguments and plugins for one owned workspace. */
 final class OriginalAndroidWebLaunch implements AutoCloseable {
     final Object engine;
     final ProcessBuilder original;
     final OriginalWebLaunch plan;
+    final boolean nextWorkspace;
     private final Context application;
     private final Path root;
     private boolean claimed;
     private boolean closed;
 
     private OriginalAndroidWebLaunch(Object engine, ProcessBuilder original, OriginalWebLaunch plan,
-            Context application, Path root) {
+            Context application, Path root, boolean nextWorkspace) {
         this.engine = engine;
         this.original = original;
         this.plan = plan;
         this.application = application;
         this.root = root;
+        this.nextWorkspace = nextWorkspace;
     }
 
     static OriginalAndroidWebLaunch prepare(Context host, Integer port, DurableSessionSnapshot approvedStore)
@@ -41,6 +43,18 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         }
         Context application = host.getApplicationContext();
         if (application == null) throw new SecurityException("MAIN_LAUNCH_TEST_OWNER_REQUIRED");
+        return prepareOwned(host, application, port, approvedStore, null);
+    }
+
+    static OriginalAndroidWebLaunch prepareNext(NextLocalEngine.Workspace workspace, Object receiver)
+            throws Exception {
+        Context app = workspace.application;
+        if (receiver != NextLocalEngine.engine(app)) throw new IOException("NEXT_LOCAL_RECEIVER");
+        return prepareOwned(app, app, null, workspace.snapshot, receiver);
+    }
+
+    private static OriginalAndroidWebLaunch prepareOwned(Context host, Context application, Integer port,
+            DurableSessionSnapshot approvedStore, Object receiver) throws Exception {
         Path root = Files.createTempDirectory(host.getCacheDir().toPath(), "original-launch-");
         Path home = root.resolve("home"), dshHome = home.resolve(".dsh");
         Path patch = dshHome.resolve(OriginalWebLaunch.WORKSPACE_PATCH);
@@ -66,24 +80,25 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             Class<?> type = Class.forName("com.dsh.android.EngineManager", true, host.getClassLoader());
             Constructor<?> constructor = type.getDeclaredConstructor(Context.class);
             constructor.setAccessible(true);
-            Object engine = constructor.newInstance(owner);
-            byte[] mobilePatchBytes = generatePatch(type, engine, "writeMobileUiPatch", mobilePatch);
-            byte[] browserPatchBytes = generatePatch(type, engine, "writeBrowserPanePatch", browserPatch);
-            byte[] workspacePatchBytes = generatePatch(type, engine, "writeWorkspacePatch", patch);
+            Object generator = constructor.newInstance(owner);
+            byte[] mobilePatchBytes = generatePatch(type, generator, "writeMobileUiPatch", mobilePatch);
+            byte[] browserPatchBytes = generatePatch(type, generator, "writeBrowserPanePatch", browserPatch);
+            byte[] workspacePatchBytes = generatePatch(type, generator, "writeWorkspacePatch", patch);
             File node = root.resolve("termux/usr/bin/node").toFile();
             File entry = root.resolve("engine").resolve(OriginalWebLaunch.ENTRY).toFile();
             Method buildEngineArgs = type.getDeclaredMethod("buildEngineArgs", File.class, File.class,
                     String.class, List.class, Integer.class);
             buildEngineArgs.setAccessible(true);
             @SuppressWarnings("unchecked")
-            List<String> argv = (List<String>) buildEngineArgs.invoke(engine, node, entry, "web",
+            List<String> argv = (List<String>) buildEngineArgs.invoke(generator, node, entry, "web",
                     Arrays.asList(mobilePatch.toFile(), browserPatch.toFile(), patch.toFile()), port);
             ProcessBuilder original = new ProcessBuilder(argv).directory(workspace.toFile()).redirectErrorStream(true);
             OriginalWebLaunch plan = OriginalWebLaunch.capture(original, node, entry, workspace.toFile(),
                     patch.toFile(), workspacePatchBytes, mobilePatch.toFile(), mobilePatchBytes, mobile,
                     browserPatch.toFile(), browserPatchBytes, browser);
             plan.bindStore(approvedStore);
-            return new OriginalAndroidWebLaunch(engine, original, plan, application, root);
+            return new OriginalAndroidWebLaunch(receiver == null ? generator : receiver, original, plan,
+                    application, root, receiver != null);
         } catch (Exception | LinkageError failure) {
             try { removeLayout(root); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;

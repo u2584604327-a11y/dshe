@@ -1,0 +1,179 @@
+package com.dsh.android.engine;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+
+/** Next's native settings entry uses a copy in this Android user's private workspace. */
+public final class StandaloneSettingsActivity extends Activity {
+    private static final int PICK_BACKUP = 892;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private TextView engineStatus;
+    private Button start, stop, importBackup;
+    private boolean importing;
+    private AlertDialog confirmation;
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            engineStatus.setText(NextLocalEngine.status());
+            main.postDelayed(this, 500);
+        }
+    };
+
+    /** The original listener's argument registers are preserved by the Next DEX build. */
+    public static void open(Object originalDialog, Context context, Object originalCallback) {
+        if (!(context instanceof Activity) || !"com.dsh.android.MainActivity".equals(context.getClass().getName()))
+            return;
+        try {
+            NextLocalEngine.requireHost(context);
+            context.startActivity(new Intent(context, StandaloneSettingsActivity.class));
+        } catch (IOException | RuntimeException denied) {
+            Toast.makeText(context, "当前安装无法验证 DSH Next 身份", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        try { NextLocalEngine.requireHost(this); }
+        catch (IOException | RuntimeException denied) { finish(); return; }
+        setTitle("本地工作区与备份");
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+        content.setPadding(padding, padding, padding, padding);
+        engineStatus = new TextView(this);
+        content.addView(engineStatus);
+        start = button(content, "启动本地工作区", () -> {
+            try {
+                if (NextLocalEngine.start(getApplicationContext())) finish();
+                else message("请先等待当前工作区启动或停止");
+            } catch (IOException denied) {
+                message("无法验证本地工作区身份");
+            }
+        });
+        stop = button(content, "停止本地工作区", NextLocalEngine::stop);
+        importBackup = button(content, "选择 v138 备份", () -> {
+            try { startActivityForResult(StandaloneBackupDocument.picker(), PICK_BACKUP); }
+            catch (RuntimeException unavailable) { message("无法打开系统文件选择器"); }
+        });
+        setContentView(content);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (engineStatus != null) main.post(refresh);
+    }
+
+    @Override protected void onStop() {
+        main.removeCallbacks(refresh);
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        if (confirmation != null) confirmation.dismiss();
+        super.onDestroy();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_BACKUP || result != RESULT_OK || data == null || importing || isFinishing()) return;
+        Uri selected = data.getData();
+        if (selected == null) return;
+        setImporting(true);
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                NextLocalEngine.Workspace owner = NextLocalEngine.openWorkspace(app);
+                try {
+                    StandaloneBackupImport.Prepared preview = StandaloneBackupDocument.prepare(app, selected, owner.snapshot);
+                    main.post(() -> confirm(owner, preview));
+                } catch (IOException | RuntimeException denied) {
+                    release(owner);
+                    throw denied;
+                }
+            } catch (IOException | RuntimeException denied) {
+                String error = "NEXT_IMPORT_DESTINATION_NOT_EMPTY".equals(denied.getMessage())
+                        ? "导入目标必须是空工作区"
+                        : "无法预览备份，请确认文件可读且本地工作区已停止";
+                main.post(() -> reportImport(error));
+            }
+        }, "dsh-next-backup-preview").start();
+    }
+
+    private void confirm(NextLocalEngine.Workspace owner, StandaloneBackupImport.Prepared preview) {
+        if (isFinishing() || isDestroyed()) { discard(owner, preview); return; }
+        String summary = "会话文件：" + preview.sessions + "\n工作区文件：" + preview.workspace
+                + "\n排除的条目：" + preview.excluded + "\n导入大小：" + preview.bytes + " 字节";
+        confirmation = new AlertDialog.Builder(this).setTitle("导入到本地工作区").setMessage(summary)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认导入", (dialog, selected) -> {
+                    confirmation.setOnDismissListener(null);
+                    confirmation = null;
+                    new Thread(() -> {
+                        String outcome;
+                        try {
+                            preview.commit(owner.snapshot);
+                            outcome = "导入已完成。启动本地工作区即可查看文件及会话。";
+                        } catch (IOException | RuntimeException denied) {
+                            outcome = "导入未完成，未覆盖已有工作区";
+                        } finally {
+                            preview.close();
+                            release(owner);
+                        }
+                        String feedback = outcome;
+                        main.post(() -> reportImport(feedback));
+                    }, "dsh-next-backup-import").start();
+                }).create();
+        confirmation.setOnDismissListener(dialog -> {
+            confirmation = null;
+            discard(owner, preview);
+        });
+        confirmation.show();
+    }
+
+    private void discard(NextLocalEngine.Workspace owner, StandaloneBackupImport.Prepared preview) {
+        new Thread(() -> {
+            preview.close();
+            release(owner);
+            main.post(() -> { if (!isDestroyed()) setImporting(false); });
+        }, "dsh-next-backup-discard").start();
+    }
+
+    private void reportImport(String status) {
+        if (isDestroyed() || isFinishing()) return;
+        setImporting(false);
+        message(status);
+    }
+
+    private void setImporting(boolean busy) {
+        importing = busy;
+        start.setEnabled(!busy);
+        stop.setEnabled(!busy);
+        importBackup.setEnabled(!busy);
+    }
+
+    private Button button(LinearLayout parent, String label, Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setFilterTouchesWhenObscured(true);
+        button.setOnClickListener(view -> action.run());
+        parent.addView(button);
+        return button;
+    }
+
+    private void message(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
+
+    private static void release(NextLocalEngine.Workspace owner) {
+        try { owner.close(); } catch (IOException ignored) { /* Preserve the import result. */ }
+    }
+}

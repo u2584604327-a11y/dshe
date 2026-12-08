@@ -505,6 +505,13 @@ worker to recognize the installed package. The empty Next pin blocks release
 acceptance. The Actions signing control uses a disposable key confined to its
 job and publishes neither signing material nor the signed control APK.
 
+The protected workflow `engine-runtime-next-sign.yml` accepts a reviewed full
+SHA of the protected default branch. The build job has read-only repository
+access. The separate signing job uses the `dsh-next-release-signing` environment
+and checks the exact unsigned APK digest, the committed certificate pin, both APK
+signature schemes, package/ABI/version, alignment and payload equality. Follow
+[Next signing setup](../../DSH_NEXT_SIGNING.md) for one-time key provisioning.
+
 The model subprotocol carries two fixed operation codes on the authenticated
 engine pipe. The worker waits for admission before upload; the host releases
 one response chunk per pull and closes the exact exchange on cancel or grant
@@ -516,7 +523,17 @@ real Android model requests are separate pending integrations.
 `StandaloneBackupDocument` takes a user-granted seekable SAF descriptor and
 passes it to the v138 export validator. `StandaloneBackupImport` prepares a
 virtual snapshot preview of session JSONL and permitted workspace files,
-excluding credential, configuration and other unsupported entries. It can
-publish only after confirmation against the same empty, unclaimed owner store.
-An existing or running owner is a conflict. The Next UI still needs to route
-its import action through this adapter instead of the legacy restore path.
+excluding credential, configuration and other unsupported entries. The Next
+variant of the original settings import click opens the private migration
+Activity with a system picker, preview and explicit confirmation. It commits
+to the same empty, inactive workspace that the local engine opens. An existing
+or running workspace is a conflict. The local workspace is private to the
+unlocked Android user. Running it is an explicit choice and supplies no cloud
+account or model authorization.
+
+The local-workspace launch uses the live original `EngineManager` singleton
+and its original `start` coroutine. Kotlin's thread-context element binds
+the one-time launch to that coroutine when it dispatches to IO. A different
+coroutine reaching the same engine receives no process. This Next settings
+path does not grant the original `probeBoot` or `runDumpConfig` paths access;
+those modes stay behind P47.

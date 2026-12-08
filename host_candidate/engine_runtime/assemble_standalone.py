@@ -20,6 +20,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import p49_original_node_stage as node_stage
 
 ORIGINAL_CERTIFICATE = '90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8'
+SUPERVISOR = (Path(__file__).resolve().parents[1] /
+              'p50_original_arm64_node/android/com/dsh/android/p50/P50OriginalNodeFixedChild.java')
+
+
+def release_certificate():
+    pins = re.findall(r'^\s*private static final String STANDALONE_CERTIFICATE="([a-f0-9]{64})";$',
+                      SUPERVISOR.read_text(), re.MULTILINE)
+    if len(pins) != 1 or pins[0] == ORIGINAL_CERTIFICATE or pins[0] == '0' * 64:
+        raise ValueError('NEXT_RELEASE_CERTIFICATE_PIN_REQUIRED')
+    return pins[0]
 
 def verify_payload(original, candidate, replacements):
     with zipfile.ZipFile(original) as base, zipfile.ZipFile(candidate) as output:
@@ -62,7 +72,9 @@ def verify_signed(unsigned, signed, build_tools, expected):
 
 def require_package(path, build_tools):
     badging = subprocess.check_output([build_tools / 'aapt', 'dump', 'badging', path], text=True)
-    if not re.search(r"^package: name='com\.dsh\.android\.next' versionCode='139'", badging, re.MULTILINE):
+    if (not re.search(r"^package: name='com\.dsh\.android\.next' versionCode='139' versionName='0\.4\.1'", badging,
+                      re.MULTILINE)
+            or not re.search(r"^native-code:\s+'arm64-v8a'\s*$", badging, re.MULTILINE)):
         raise ValueError('STANDALONE_APK_IDENTITY')
 
 
@@ -74,8 +86,7 @@ def assemble(original, staged, output, build_tools):
     worker = staged / 'standalone-worker'
     manifest = (worker / 'AndroidManifest.axml').read_bytes()
     bootstrap=build(original,model=True)
-    supervisor=(Path(__file__).resolve().parents[1]/
-                'p50_original_arm64_node/android/com/dsh/android/p50/P50OriginalNodeFixedChild.java').read_text()
+    supervisor=SUPERVISOR.read_text()
     if f'STANDALONE_BOOTSTRAP_SHA="{hashlib.sha256(bootstrap).hexdigest()}"' not in supervisor:
         raise ValueError('STANDALONE_BOOTSTRAP_PIN')
     with zipfile.ZipFile(staged / 'owned-runtime.jar') as compiled, zipfile.ZipFile(original) as base:
@@ -127,8 +138,11 @@ if __name__ == '__main__':
     for name in ('unsigned','signed','build_tools'):
         verify_parser.add_argument(name, type=Path)
     verify_parser.add_argument('certificate_sha256')
+    modes.add_parser('release-certificate')
     args = parser.parse_args()
     if args.mode == 'assemble':
         assemble(args.original, args.staged, args.output, args.build_tools)
-    else:
+    elif args.mode == 'verify-signed':
         verify_signed(args.unsigned, args.signed, args.build_tools, args.certificate_sha256)
+    else:
+        print(release_certificate())
