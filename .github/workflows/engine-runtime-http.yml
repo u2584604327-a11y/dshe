@@ -59,6 +59,35 @@ jobs:
           rm -rf "$RUNNER_TEMP/original-http" "$RUNNER_TEMP/http-result.txt"
           echo DSH_PRODUCTION_ENGINE_HTTP_READY=NOT_ATTESTED >> "$GITHUB_STEP_SUMMARY"
           echo ANDROID_ARM64_INSTALL_AND_USER_PROFILE=NOT_TESTED >> "$GITHUB_STEP_SUMMARY"
+  next-android-keystore:
+    if: >-
+      github.event.label.name == 'v139-check-runtime' &&
+      github.event.pull_request.number == 80 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dsh/p96-original-engine-stream-owner-narrow-20261030'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable emulator hardware acceleration
+        run: if test -c /dev/kvm; then sudo chmod 666 /dev/kvm; fi
+      - name: Verify Android Keystore after force-stop, reboot and sign-out
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
+          script: bash host_candidate/engine_runtime/test/android_next_vault.sh
   standalone-v139-build:
     if: >-
       github.event.label.name == 'v139-check-runtime' &&

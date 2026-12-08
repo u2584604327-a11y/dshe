@@ -8,7 +8,8 @@ import java.io.IOException;
 /** One fixed web-main lease in a private isolated process. */
 public final class OriginalMainIsolatedService extends Service {
   static final int WEB_MAIN_HTTP_ACK = 491;
-  private boolean used,stopping;private int hostUid;private String session;private long epoch,requestSeq;
+  static final int FRESH_CONFIG = 1;
+  private boolean used,stopping,config;private int hostUid;private String session;private long epoch,requestSeq;
   private Messenger host;
   private P50OriginalNodeFixedChild child;
   private final Messenger inbox=new Messenger(new Handler(Looper.getMainLooper()){
@@ -24,13 +25,19 @@ public final class OriginalMainIsolatedService extends Service {
         try{
           String claimed=data.getString("session");long issued=data.getLong("issued_ms"),now=SystemClock.elapsedRealtime();
           long generation=data.getLong("epoch");
+          int mode=data.getInt("mode");
           if(claimed==null||!claimed.matches("[0-9a-f]{64}")||generation<=0||issued<=0||
               now<issued||now-issued>12000||data.getLong("request_seq")!=1||message.replyTo==null)
             throw new SecurityException("HTTP_TEST_ONE_USE_LEASE");
+          if(data.containsKey("mode")&&(mode!=FRESH_CONFIG||!P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(getPackageName())))
+            throw new SecurityException("WORKER_MODE_REQUIRED");
+          config=mode==FRESH_CONFIG;
           pipes=WorkerPipes.receive(data.getBundle("process_pipes"),message.sendingUid,hostUid);
           session=claimed;epoch=generation;requestSeq=1;
           host=message.replyTo;
-          child=testPackage
+          child=config
+              ?P50OriginalNodeFixedChild.nextFreshDiagnostic(OriginalMainIsolatedService.this,host,session,pipes)
+              :testPackage
               ?P50OriginalNodeFixedChild.originalWebMainTest(OriginalMainIsolatedService.this,host,session,pipes)
               :P50OriginalNodeFixedChild.originalWebMain(OriginalMainIsolatedService.this,host,session,pipes);
           child.start();
@@ -40,7 +47,7 @@ public final class OriginalMainIsolatedService extends Service {
       if(!used||session==null||!session.equals(data.getString("session"))||epoch!=data.getLong("epoch")||
           data.getLong("request_seq")!=requestSeq+1)return;
       if(message.what==P50OriginalNodeFixedChild.WEB_MAIN_HTTP_VERIFIED){
-        if(stopping||child==null)return;
+        if(config||stopping||child==null)return;
         requestSeq++;
         if(child.confirmWebMainHttpVerified()){
           Bundle receipt=new Bundle();

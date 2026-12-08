@@ -34,6 +34,7 @@ final class NextLocalEngine {
     });
     static { ACCOUNT_CHECKS.setRemoveOnCancelPolicy(true); }
     private static Generation active;
+    private static boolean configurationRunning;
     private static boolean restartBlocked;
     private static String status = "本地工作区已停止";
 
@@ -133,7 +134,7 @@ final class NextLocalEngine {
     private static synchronized boolean start(Context verified, boolean guest, NextPlatformAccount.Grant account)
             throws IOException {
         if (restartBlocked) throw new IOException("NEXT_LOCAL_COROUTINE_STILL_RETIRING");
-        if (active != null) return false;
+        if (active != null || configurationRunning) return false;
         if (account != null) account.currentToken();
         active = new Generation(verified, guest, account);
         status = "正在启动" + active.label;
@@ -142,6 +143,14 @@ final class NextLocalEngine {
     }
 
     static synchronized String status() { return status; }
+
+    static synchronized void reserveConfiguration() throws IOException {
+        if (active != null || configurationRunning || restartBlocked)
+            throw new IOException("NEXT_CONFIG_ENGINE_BUSY");
+        configurationRunning = true;
+    }
+
+    static synchronized void releaseConfiguration() { configurationRunning = false; }
 
     static synchronized void stop() {
         if (active == null || active.stopping) return;

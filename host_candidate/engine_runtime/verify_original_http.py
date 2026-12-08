@@ -123,6 +123,28 @@ def main():
         original.mkdir()
         module_stream=work/'original.modules'
         with module_stream.open('wb') as stream:reference(args.apk.resolve(),original,stream)
+        config_module = ROOT.parent/'p50_original_arm64_node'
+        diagnostic = config_module/'original_modules.mjs'
+        # DSHMOD01 has the same sealed members, with EOF after the footer.
+        # Restore the main protocol prefix before exercising HTTP below.
+        with module_stream.open('r+b', buffering=0) as stream:
+            require(stream.read(8)==b'DSHMOD02','NEXT_CONFIG_STREAM_PREFIX')
+            stream.seek(0)
+            stream.write(b'DSHMOD01')
+            stream.seek(0)
+            try:
+                config = subprocess.run([node,'--openssl-config=/dev/null','--no-warnings','--permission',
+                                         '--input-type=module','--eval',diagnostic.read_text()],
+                                        stdin=stream, capture_output=True, timeout=30,
+                                        env={'HOME':'/dsh-home','DSH_HOME':'/dsh-home',
+                                             'DSH_ORIGINAL_CONFIG_MODE':'fresh-config'}, cwd=work)
+            finally:
+                stream.seek(0)
+                stream.write(b'DSHMOD02')
+            require(config.returncode==0 and config.stderr==b'DSH_ORIGINAL_CONFIG_MODULES=69\n' and
+                    hashlib.sha256(config.stdout).hexdigest()=='87eec7a72bd7a19225983090ee7f595f4a0c645259598b64f8d072879fa159b5',
+                    'NEXT_CONFIG_OUTPUT_OR_MODULES')
+        print('NEXT_FRESH_CONFIG_FIXED_ARGV_ORIGINAL_OUTPUT=PASS_HOST')
         from test_original_native_bundle import verify_runtime_adapter
         verify_runtime_adapter(args.apk.resolve(), args.node.resolve(), module_stream)
         classes = work / 'classes'
@@ -149,6 +171,12 @@ def main():
                         str(tls_fixture),node,str(model_peer)], check=True, timeout=40)
         subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.NextAccountProtocolTest'],
                        check=True,timeout=10)
+        config_classes=work/'config-handoff-classes'
+        subprocess.run(['javac','--release','8','-cp',classpath,'-sourcepath',os.pathsep.join(roots),
+                        '-d',str(config_classes),str(config_module/'test/fixtures/EngineManager.java'),
+                        str(config_module/'test/com/dsh/android/p68/ConfigHandoffTest.java')],check=True)
+        subprocess.run(['java','-cp',str(config_classes)+os.pathsep+classpath,
+                        'com.dsh.android.p68.ConfigHandoffTest'],check=True,timeout=12)
         subprocess.run(['java','-cp',classpath,'com.dsh.android.p50.MainStartupDeadlineTest',node],
                        check=True,timeout=15)
         # Independent old-order counterfactual: keep the current implementation

@@ -11,10 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 
-/** Calls the original runDumpConfig in a fresh P51-owned profile. No singleton,
- * production installation, host execution, original user data or READY claim.
- * The disposable CI build redirects ONLY the typed config seam to claim().
- */
+/** Runs the original readers and timeout in a fresh, mode-bound profile. */
 public final class P50OriginalEngineConfig implements AutoCloseable {
   private static final String ENTRY="node_modules/@deepseek-ai/dsh/lib/bin.js";
   private static final String NODE_SHA="a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6";
@@ -27,6 +24,7 @@ public final class P50OriginalEngineConfig implements AutoCloseable {
   private final String session;
   private final long epoch;
   private final File privateRoot;
+  private final boolean next;
   private boolean started,closed;
   private Lease active;
   private static final class Lease {
@@ -39,17 +37,32 @@ public final class P50OriginalEngineConfig implements AutoCloseable {
     }
   }
   private P50OriginalEngineConfig(Object engine,Method run,ProcessBuilder expected,String session,
-      long epoch,File privateRoot){
+      long epoch,File privateRoot,boolean next){
     this.engine=engine;this.run=run;
     argv=new ArrayList<>(expected.command());
     environment=new HashMap<>(expected.environment());
     directory=expected.directory();
-    this.session=session;this.epoch=epoch;this.privateRoot=privateRoot;
+    this.session=session;this.epoch=epoch;this.privateRoot=privateRoot;this.next=next;
   }
   public static P50OriginalEngineConfig prepare(Context host,String session,long epoch)throws Exception {
     if(host==null||!"com.dsh.p51.isolatedprobe".equals(host.getPackageName())||
         session==null||!session.matches("[0-9a-f]{64}")||epoch<=0)
       throw new SecurityException("ORIGINAL_CONFIG_FRESH_SIDECAR_ONLY");
+    return prepareFresh(host,session,epoch,false);
+  }
+
+  public static P50OriginalEngineConfig prepareNext(Context host,String session,long epoch)throws Exception {
+    if(host==null||host.getApplicationContext()!=host||android.os.Process.isIsolated()||
+        !P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(host.getPackageName())||
+        !host.getPackageName().equals(android.app.Application.getProcessName())||
+        !"com.dsh.android.DshApplication".equals(host.getClass().getName())||
+        session==null||!session.matches("[0-9a-f]{64}")||epoch<=0)
+      throw new SecurityException("NEXT_CONFIG_HOST_REQUIRED");
+    P50OriginalNodeFixedChild.verifyReleaseArchive(host);
+    return prepareFresh(host,session,epoch,true);
+  }
+
+  private static P50OriginalEngineConfig prepareFresh(Context host,String session,long epoch,boolean next)throws Exception {
     // A new directory per invocation. No read, replace or delete in original DSH.
     File root=new File(host.getCacheDir(),"original-config-"+UUID.randomUUID());
     if(!root.mkdir())throw new IOException("ORIGINAL_CONFIG_FRESH_ROOT");
@@ -109,7 +122,7 @@ public final class P50OriginalEngineConfig implements AutoCloseable {
     env.put("PATH",p+"/bin:"+p+"/bin/applets:/system/bin:/system/xbin");
     env.put("SSL_CERT_FILE",p+"/etc/tls/cert.pem");env.put("CURL_CA_BUNDLE",p+"/etc/tls/cert.pem");
     env.put("NODE_OPTIONS","--max-old-space-size=1024");
-    P50OriginalEngineConfig result=new P50OriginalEngineConfig(engine,run,expected,session,epoch,root);
+    P50OriginalEngineConfig result=new P50OriginalEngineConfig(engine,run,expected,session,epoch,root,next);
     prepared=true;return result;
     }finally{if(!prepared)deleteOwnLayout(root);}
 
@@ -143,8 +156,20 @@ public final class P50OriginalEngineConfig implements AutoCloseable {
       if(dispose&&privateRoot!=null)deleteOwnLayout(privateRoot);
     }
   }
-  /** Called only from the disposable typed P47 config bridge, never main/probe. */
+  /** Historical sidecar claim. Next has a distinct claim and lease. */
   public static Process claim(ProcessBuilder builder)throws IOException {
+    return claim(builder,false);
+  }
+
+  public static Process claimNext(ProcessBuilder builder)throws IOException {
+    return claim(builder,true);
+  }
+
+  public synchronized boolean permitsNext(String session,long epoch){
+    return next&&!closed&&!started&&this.session.equals(session)&&this.epoch==epoch;
+  }
+
+  private static Process claim(ProcessBuilder builder,boolean next)throws IOException {
     Lease lease=SLOT.get();SLOT.remove();
     if(lease==null)throw new IOException("P47_ISOLATED_SUPERVISOR_UNAVAILABLE_NO_HOST_FALLBACK");
     boolean accepted=false;
@@ -153,7 +178,7 @@ public final class P50OriginalEngineConfig implements AutoCloseable {
       for(StackTraceElement frame:Thread.currentThread().getStackTrace())
         if(frame.getClassName().equals("com.dsh.android.EngineManager")&&
             frame.getMethodName().equals("runDumpConfig"))originalCaller=true;
-      if(!originalCaller||!lease.owner.acceptLaunch(lease,builder))
+      if(!originalCaller||lease.owner.next!=next||!lease.owner.acceptLaunch(lease,builder))
         throw new IOException("ORIGINAL_CONFIG_LAUNCH_DRIFT");
       accepted=true;return lease.process;
     }finally{if(!accepted)lease.process.destroyForcibly();}

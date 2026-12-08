@@ -66,7 +66,7 @@ public final class P50OriginalNodeFixedChild {
   private boolean started;
   private WorkerPipes modulePipes;
   private boolean freshConfig,httpServices,webMainTest;
-  private boolean standaloneMain;
+  private boolean standaloneMain,nextDiagnostic;
   private volatile MainStartupDeadline mainStartup;
 
   // Fixed supervisor diagnostics, never authority, paths or exception text.
@@ -129,6 +129,31 @@ public final class P50OriginalNodeFixedChild {
         ||!new File(app.sourceDir).isAbsolute()
         ||(app.splitSourceDirs!=null&&app.splitSourceDirs.length!=0))
       throw new SecurityException("P50_ORIGINAL_MAIN_BASE_APK_REQUIRED");
+    verifyReleaseArchive(context);
+    P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
+    result.modulePipes=pipes;result.httpServices=true;result.webMainTest=true;
+    result.standaloneMain=STANDALONE_PACKAGE.equals(context.getPackageName());
+    return result;
+  }
+
+  /** Only the signed Next worker can run the existing fresh-profile config bootstrap. */
+  public static P50OriginalNodeFixedChild nextFreshDiagnostic(Context context,
+      Messenger authenticatedHost,String session,WorkerPipes pipes) throws IOException {
+    if(context==null||pipes==null||!Process.isIsolated()||Build.VERSION.SDK_INT<35||
+        !STANDALONE_PACKAGE.equals(context.getPackageName())||
+        context.getApplicationInfo().uid==Process.myUid())
+      throw new SecurityException("P50_NEXT_CONFIG_WORKER_REQUIRED");
+    verifyReleaseArchive(context);
+    P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
+    result.modulePipes=pipes;result.freshConfig=true;result.nextDiagnostic=true;
+    return result;
+  }
+
+  static void verifyReleaseArchive(Context context) throws IOException {
+    ApplicationInfo app=context.getApplicationInfo();
+    if(app==null||app.sourceDir==null||!new File(app.sourceDir).isAbsolute()||
+        (app.splitSourceDirs!=null&&app.splitSourceDirs.length!=0))
+      throw new SecurityException("P50_ORIGINAL_MAIN_BASE_APK_REQUIRED");
     // The archive path comes from the framework, not the Binder payload.
     // The isolated process cannot use a caller's package lookup as authority.
     PackageInfo apk=context.getPackageManager().getPackageArchiveInfo(
@@ -140,10 +165,6 @@ public final class P50OriginalNodeFixedChild {
     if(signers==null||signers.length!=1||signers[0]==null
         ||!releaseSignerMatches(apk.packageName,sha256Certificate(signers[0])))
       throw new SecurityException("P50_ORIGINAL_MAIN_SIGNER");
-    P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
-    result.modulePipes=pipes;result.httpServices=true;result.webMainTest=true;
-    result.standaloneMain=STANDALONE_PACKAGE.equals(apk.packageName);
-    return result;
   }
 
   public static boolean releaseIdentityProvisioned(String packageName) {
@@ -316,6 +337,9 @@ public final class P50OriginalNodeFixedChild {
       ProcessBuilder pb=modulePipes==null?
           new ProcessBuilder(executable.getAbsolutePath(),"--no-warnings","--eval",script):
           new ProcessBuilder(executable.getAbsolutePath(),"--no-warnings","--input-type=module","--eval",script);
+      if(nextDiagnostic)
+        pb=new ProcessBuilder(executable.getAbsolutePath(),"--openssl-config=/dev/null","--no-warnings",
+          "--permission","--input-type=module","--eval",script);
       if(httpServices){
         File addon=new File(dir,"libdsh_original_require_builtin.so").getCanonicalFile();
         if(!dir.equals(addon.getParentFile())||addon.length()!=91840||

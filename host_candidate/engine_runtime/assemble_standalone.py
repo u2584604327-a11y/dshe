@@ -89,12 +89,16 @@ def assemble(original, staged, output, build_tools):
     supervisor=SUPERVISOR.read_text()
     if f'STANDALONE_BOOTSTRAP_SHA="{hashlib.sha256(bootstrap).hexdigest()}"' not in supervisor:
         raise ValueError('STANDALONE_BOOTSTRAP_PIN')
+    config_bootstrap = (SUPERVISOR.parents[5] / 'original_modules.mjs').read_bytes()
+    if f'MODULE_BOOTSTRAP_SHA="{hashlib.sha256(config_bootstrap).hexdigest()}"' not in supervisor:
+        raise ValueError('STANDALONE_CONFIG_BOOTSTRAP_PIN')
     with zipfile.ZipFile(staged / 'owned-runtime.jar') as compiled, zipfile.ZipFile(original) as base:
         if compiled.read('classes2.dex') != base.read('classes2.dex'):
             raise ValueError('STANDALONE_SECONDARY_DEX_DRIFT')
         replacements = {'AndroidManifest.xml': manifest, 'classes.dex': compiled.read('classes.dex')}
         extras = {'classes3.dex': (worker / 'dex/classes.dex').read_bytes(),
-                  'assets/engine-next-main.mjs': bootstrap}
+                  'assets/engine-next-main.mjs': bootstrap,
+                  'assets/p50-original-modules.mjs': config_bootstrap}
         if extras.keys() & set(base.namelist()):
             raise ValueError('STANDALONE_APK_ENTRY_COLLISION')
         with tempfile.TemporaryDirectory(dir=output.parent, prefix='standalone-apk-') as directory:

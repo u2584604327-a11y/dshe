@@ -8,6 +8,7 @@ import android.system.ErrnoException;
 import android.system.OsConstants;
 import com.dsh.android.p48.P48FixedIsolatedChild;
 import com.dsh.android.p50.P50OriginalNodeFixedChild;
+import com.dsh.android.p50.P50OriginalEngineConfig;
 import com.dsh.android.p68.P68AndroidBinderIntake;
 import com.dsh.android.p68.P184ChildStartReceipt;
 import com.dsh.p37.P37RemoteProcess;
@@ -37,6 +38,8 @@ final class OriginalMainSession implements AutoCloseable {
   private volatile P37RemoteProcess process;
   private HttpProcessTransport launchTransport;
   private OriginalAndroidWebLaunch launchOwner;
+  private volatile P50OriginalEngineConfig configOwner;
+  private P184ChildStartReceipt configReceipt;
   private OriginalAndroidWebLaunch accountModelOwner;
   private OriginalAccountModelEgress accountModelEgress;
   private boolean transportOpened,handoffOffered;
@@ -77,7 +80,9 @@ final class OriginalMainSession implements AutoCloseable {
         if(handedOut){reject("CHILD_REPLAY");return;}handedOut=true;
         P37RemoteProcess received=(P37RemoteProcess)intake.processAfterAuthenticatedChildStart();
         P184ChildStartReceipt receipt=intake.takeVerifiedChildStartReceipt();
-        if(received==null||receipt==null||!receipt.consume(received,session,epoch)){reject("CHILD_RECEIPT");return;}
+        if(received==null||receipt==null||
+            (configOwner==null&&!receipt.consume(received,session,epoch))){reject("CHILD_RECEIPT");return;}
+        if(configOwner!=null)configReceipt=receipt;
         process=received;if(closed.get()||!started.complete(received))received.destroyForcibly();
       }catch(RuntimeException bad){reject("BINDER_FRAME");}
     }
@@ -175,17 +180,20 @@ final class OriginalMainSession implements AutoCloseable {
     }
   }
   private synchronized void startIfClaimed(){
-    if(closed.get()||!linked||startTransferred||launchOwner==null)return;
+    if(closed.get()||!linked||startTransferred||(launchOwner==null&&configOwner==null))return;
     startTransferred=true;
     try{
       requireReceiver();
-      launchOwner.requireClaim(context);
+      if(configOwner!=null){
+        if(!configOwner.permitsNext(session,epoch))throw new IOException("NEXT_CONFIG_LEASE_REQUIRED");
+      }else launchOwner.requireClaim(context);
       pipes=P68AndroidBinderIntake.HostPipes.create();
       intake=new P68AndroidBinderIntake(session,new P37RemoteProcess.RemoteControl(){
         public void requestGracefulStop(){control(P48FixedIsolatedChild.STOP);}
         public void requestForceStop(){control(P48FixedIsolatedChild.KILL);}
       },pipes,epoch);
       Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",1);
+      if(configOwner!=null)data.putInt("mode",OriginalMainIsolatedService.FRESH_CONFIG);
       data.putLong("issued_ms",SystemClock.elapsedRealtime());data.putBundle("process_pipes",pipes.workerBundle());
       Message request=Message.obtain(null,P48FixedIsolatedChild.START);request.setData(data);request.replyTo=inbox;
       worker.send(request);
@@ -203,6 +211,30 @@ final class OriginalMainSession implements AutoCloseable {
       launchOwner=owner;
       main.post(this::startIfClaimed);
     }
+    return awaitProcess();
+  }
+  P37RemoteProcess awaitConfiguration(P50OriginalEngineConfig owner)throws IOException{
+    if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("NEXT_CONFIG_BACKGROUND_REQUIRED");
+    synchronized(this){
+      if(!NextLocalEngine.PACKAGE.equals(context.getPackageName())||!bindRequested.get()||closed.get()||
+          owner==null||!owner.permitsNext(session,epoch)||accountModelOwner!=null||
+          !childClaimed.compareAndSet(false,true))throw new IOException("NEXT_CONFIG_LEASE_REQUIRED");
+      configOwner=owner;
+      main.post(this::startIfClaimed);
+    }
+    return awaitProcess();
+  }
+  Object readConfiguration(P50OriginalEngineConfig owner,P37RemoteProcess exact)throws Exception{
+    P184ChildStartReceipt receipt;
+    synchronized(this){
+      if(closed.get()||configOwner!=owner||exact!=process||configReceipt==null)
+        throw new IOException("NEXT_CONFIG_RECEIPT_REQUIRED");
+      receipt=configReceipt;
+      configReceipt=null;
+    }
+    return owner.invoke(exact,receipt);
+  }
+  private P37RemoteProcess awaitProcess()throws IOException{
     try{
       P37RemoteProcess child=started.get(15,TimeUnit.SECONDS);
       if(closed.get())throw new IOException("MAIN_TEST_SESSION_CLOSED");

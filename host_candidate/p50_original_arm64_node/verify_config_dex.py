@@ -75,6 +75,8 @@ def verify(original, candidate, startup_diagnostics=False, owned_ready=False, ow
         expected = (b'Lcom/dsh/android/p47/P47LaunchGate;',
                     ('startOrDeny' if target == 'start' else target).encode(),
                     (b'Ljava/lang/ProcessBuilder;',), b'Ljava/lang/Process;')
+        if next_settings and target == 'configOrDeny':
+            expected = settings.CONFIG_CLAIM
         code = bridge.get_code()
         strict.need(bridge.get_access_flags() == 0x9 and len(raw) == 3 and
                     (code.get_registers_size(), code.get_ins_size(), code.get_outs_size()) == (2, 1, 1) and
@@ -97,6 +99,7 @@ def verify(original, candidate, startup_diagnostics=False, owned_ready=False, ow
     print('ORIGINAL_CONFIG_ART_AND_ENGINE_READY=NOT_ATTESTED')
     if next_settings:
         print('NEXT_SETTINGS_SINGLE_INVOKE_AND_ORIGINAL_FRAME=PASS_STATIC')
+        print('NEXT_CONFIG_EXACT_TYPED_CLAIM_INVOKE=PASS_STATIC')
 
 
 if __name__ == '__main__':

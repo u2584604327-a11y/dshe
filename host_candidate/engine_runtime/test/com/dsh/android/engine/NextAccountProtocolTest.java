@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import javax.crypto.AEADBadTagException;
+import javax.crypto.KeyGenerator;
 
 /** The Platform login callback accepts only the exact loopback lease. */
 public final class NextAccountProtocolTest {
@@ -62,5 +64,32 @@ public final class NextAccountProtocolTest {
             denied(guest::read);
         }
         System.out.println("NEXT_GUEST_VOLATILE_STORE_SCOPE_AND_REVOCATION=PASS_HOST");
+        envelope();
+    }
+
+    private static void envelope() throws Exception {
+        KeyGenerator keys = KeyGenerator.getInstance("AES");
+        keys.init(256);
+        javax.crypto.SecretKey key = keys.generateKey(), wrong = keys.generateKey();
+        String scope = String.format("%064x", 1);
+        NextGrantEnvelope.Record grant = new NextGrantEnvelope.Record(scope, "local-fixture-grant");
+        byte[] ciphertext = NextGrantEnvelope.seal(key, 3, grant);
+        NextGrantEnvelope.Record recovered = NextGrantEnvelope.open(key, 3, ciphertext);
+        if (!scope.equals(recovered.scope) || !grant.token.equals(recovered.token) ||
+                Arrays.equals(ciphertext, NextGrantEnvelope.seal(key, 3, grant)) ||
+                new String(ciphertext, StandardCharsets.US_ASCII).contains(grant.token))
+            throw new AssertionError("grant_roundtrip_and_fresh_iv");
+        tagDenied(() -> NextGrantEnvelope.open(wrong, 3, ciphertext));
+        tagDenied(() -> NextGrantEnvelope.open(key, 4, ciphertext));
+        ciphertext[ciphertext.length - 1] ^= 1;
+        tagDenied(() -> NextGrantEnvelope.open(key, 3, ciphertext));
+        denied(() -> NextGrantEnvelope.open(key, 3, Arrays.copyOf(ciphertext, 5)));
+        denied(() -> new NextGrantEnvelope.Record(scope, "dsh-host-grant-reference"));
+        System.out.println("NEXT_ACCOUNT_AUTHENTICATED_GRANT_ENVELOPE=PASS_HOST");
+    }
+
+    private static void tagDenied(Checked action) throws Exception {
+        try { action.run(); } catch (AEADBadTagException rejected) { return; }
+        throw new AssertionError("grant_tag_or_owner_accepted");
     }
 }

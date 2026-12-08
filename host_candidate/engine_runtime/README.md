@@ -516,9 +516,13 @@ Next starts Platform sign-in from native settings using the v138 DeepSeek PKCE
 endpoints. Android owns the verifier, loopback callback, exchange and bearer.
 It requires the live Platform profile's stable account ID before selecting the
 account and checks that identity again before launch. The account workspace is
-private to the Android user and keyed by the verified account ID. The grant is
-in memory, so process restart requires a new sign-in. The selected account's
-workspace survives that restart. A temporary guest has a fresh memory-only
+private to the Android user and keyed by the verified account ID. Next keeps
+the selected grant encrypted in credential-protected, non-backup storage using
+Android Keystore AES-GCM. It verifies the stored grant and identical Platform
+account before restoring access. The v138 protocol publishes no refresh token
+or renewal exchange. An expired or mismatched grant requires sign-in, while a
+network failure permits retry. Sign-out invalidates the key or removes the
+stored record and revokes the old engine. A temporary guest has a fresh memory-only
 snapshot and separate loopback origin. Guests receive no model grant.
 
 The authenticated engine pipe carries fixed model-directory and Messages
@@ -549,5 +553,13 @@ The local-workspace launch uses the live original `EngineManager` singleton
 and its original `start` coroutine. Kotlin's thread-context element binds
 the one-time launch to that coroutine when it dispatches to IO. A different
 coroutine reaching the same engine receives no process. This Next settings
-path does not grant the original `probeBoot` or `runDumpConfig` paths access;
-those modes stay behind P47.
+path does not grant `probeBoot` access. The original probe depends on the
+active engine environment and the exact requested profile and patches.
+
+The Next setting for checking the default engine configuration admits
+`runDumpConfig` only through a separate fresh-profile lease. It uses the
+same signed APK and authenticated Binder child receipt but a fixed config
+bootstrap, split streams, an isolated fresh layout and no HTTP or model
+grant. The original method owns its readers, exit result and timeout. Calls
+without this lease and live-account profile dumps stay behind P47. Android
+execution of this new path remains a device gate.

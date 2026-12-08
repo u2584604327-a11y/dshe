@@ -14,6 +14,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.dsh.android.p50.P50OriginalEngineConfig;
 import java.io.IOException;
 
 /** Next's native settings entry uses a copy in this Android user's private workspace. */
@@ -21,18 +22,25 @@ public final class StandaloneSettingsActivity extends Activity {
     private static final int PICK_BACKUP = 892;
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView engineStatus;
-    private Button start, stop, importBackup, enterAccount, enterGuest, signIn, signOut;
+    private Button start, stop, importBackup, enterAccount, enterGuest, signIn, signOut, retryAccount;
     private boolean importing;
+    private boolean erasingAccount;
     private AlertDialog confirmation;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             engineStatus.setText(NextLocalEngine.status());
             boolean login = NextPlatformAccount.signingIn();
             boolean account = NextPlatformAccount.selected(getApplicationContext()) != null;
+            NextPlatformAccount.Restore recovery = NextPlatformAccount.restoreState();
             String signInLabel = login ? "取消 DeepSeek 登录" : account ? "切换 DeepSeek 账户" : "登录 DeepSeek";
             if (!signInLabel.contentEquals(signIn.getText())) signIn.setText(signInLabel);
-            enterAccount.setEnabled(account && !importing);
-            signOut.setEnabled(account && !importing);
+            signIn.setEnabled(!erasingAccount && !importing);
+            enterAccount.setEnabled(account && !importing && !erasingAccount);
+            signOut.setEnabled(!importing && !erasingAccount && (account ||
+                    recovery == NextPlatformAccount.Restore.CHECKING || recovery == NextPlatformAccount.Restore.RETRY ||
+                    recovery == NextPlatformAccount.Restore.ERASURE_FAILED));
+            retryAccount.setVisibility(recovery == NextPlatformAccount.Restore.RETRY ? Button.VISIBLE : Button.GONE);
+            retryAccount.setEnabled(!erasingAccount && !importing && !login);
             main.postDelayed(this, 500);
         }
     };
@@ -71,11 +79,11 @@ public final class StandaloneSettingsActivity extends Activity {
         enterGuest = button(content, "启动临时访客工作区", () -> startSpace(true));
         signIn = button(content, "登录 DeepSeek", this::signIn);
         enterAccount = button(content, "启动账户工作区", () -> startSpace(false));
-        signOut = button(content, "退出 DeepSeek 账户", () -> {
-            NextPlatformAccount.signOut(getApplicationContext());
-            message("已撤销本机账户授权");
-        });
+        signOut = button(content, "退出 DeepSeek 账户", this::signOut);
+        retryAccount = button(content, "重试恢复上次账户", () -> restoreAccount(true));
+        retryAccount.setVisibility(Button.GONE);
         stop = button(content, "停止当前工作区", NextLocalEngine::stop);
+        button(content, "检查默认引擎配置", this::inspectDefaultConfig);
         importBackup = button(content, "选择 v138 备份", () -> {
             try { startActivityForResult(StandaloneBackupDocument.picker(), PICK_BACKUP); }
             catch (RuntimeException unavailable) { message("无法打开系统文件选择器"); }
@@ -86,6 +94,7 @@ public final class StandaloneSettingsActivity extends Activity {
     }
 
     private void signIn() {
+        if (erasingAccount) return;
         if (NextPlatformAccount.signingIn()) {
             NextPlatformAccount.cancel();
             return;
@@ -111,6 +120,43 @@ public final class StandaloneSettingsActivity extends Activity {
         }
     }
 
+    private void restoreAccount(boolean retry) {
+        try { NextPlatformAccount.restore(getApplicationContext(), retry); }
+        catch (IOException denied) { if (retry) message("无法验证账户恢复权限"); }
+    }
+
+    private void inspectDefaultConfig() {
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            String result;
+            try {
+                Object config = NextConfigDiagnostic.inspect(app);
+                int exit = (Integer) P50OriginalEngineConfig.value(config, "getExitCode");
+                result = exit == 0 ? "默认引擎配置检查通过" : "默认引擎配置检查失败，退出码 " + exit;
+            } catch (Exception | LinkageError denied) {
+                result = "无法检查默认引擎配置，请先停止当前工作区";
+            }
+            String feedback = result;
+            main.post(() -> { if (!isDestroyed() && !isFinishing()) message(feedback); });
+        }, "dsh-next-config-diagnostic").start();
+    }
+    private void signOut() {
+        if (erasingAccount) return;
+        erasingAccount = true;
+        signIn.setEnabled(false);
+        enterAccount.setEnabled(false);
+        signOut.setEnabled(false);
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            boolean erased = NextPlatformAccount.signOut(app);
+            main.post(() -> {
+                erasingAccount = false;
+                if (!isDestroyed() && !isFinishing()) message(erased ? "已撤销本机账户授权" :
+                        "本会话已退出，无法清除已保存的登录状态");
+            });
+        }, "dsh-next-account-signout").start();
+    }
+
     private void startSpace(boolean guest) {
         try {
             Context app = getApplicationContext();
@@ -123,7 +169,10 @@ public final class StandaloneSettingsActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
-        if (engineStatus != null) main.post(refresh);
+        if (engineStatus != null) {
+            restoreAccount(false);
+            main.post(refresh);
+        }
     }
 
     @Override protected void onStop() {

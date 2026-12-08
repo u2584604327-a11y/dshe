@@ -7,8 +7,11 @@ public class ConfigHandoffTest {
  static ProcessBuilder pb(){return new ProcessBuilder("/private/node","/private/bin.js","--profile","web","--dump-config").directory(new File("/workspace"));}
  static P37RemoteProcess process(AtomicInteger killed){return new P37RemoteProcess(99044,S,u->u==99044,new P37RemoteProcess.RemoteControl(){public void requestGracefulStop(){}public void requestForceStop(){killed.incrementAndGet();}});}
  static P50OriginalEngineConfig config(EngineManager owner,ProcessBuilder expected)throws Exception{
+  return config(owner,expected,false);
+ }
+ static P50OriginalEngineConfig config(EngineManager owner,ProcessBuilder expected,boolean next)throws Exception{
   Constructor<?> c=P50OriginalEngineConfig.class.getDeclaredConstructors()[0];c.setAccessible(true);
-  return (P50OriginalEngineConfig)c.newInstance(owner,EngineManager.class.getMethod("runDumpConfig"),expected,S,9L,null);
+  return (P50OriginalEngineConfig)c.newInstance(owner,EngineManager.class.getMethod("runDumpConfig"),expected,S,9L,null,next);
  }
  static void deny(P50OriginalEngineConfig c,P37RemoteProcess p,P184ChildStartReceipt r)throws Exception{
   try{c.invoke(p,r);throw new AssertionError("accepted");}catch(SecurityException|IOException|InvocationTargetException expected){count++;}
@@ -62,6 +65,19 @@ public class ConfigHandoffTest {
    c.close();
   }
   oneOwnerDuringClose();
+  for(boolean nextCaller:new boolean[]{true,false}){
+   AtomicInteger killed=new AtomicInteger();P37RemoteProcess p=process(killed);
+   EngineManager owner=new EngineManager(pb());owner.next=nextCaller;
+   try(P50OriginalEngineConfig plan=config(owner,pb(),true)){
+    yes(plan.permitsNext(S,9)&&!plan.permitsNext(S,8));
+    P184ChildStartReceipt receipt=new P184ChildStartReceipt(p,99044,S,9,()->true);
+    if(nextCaller){yes(plan.invoke(p,receipt)!=null&&owner.got==p);yes(killed.get()==0);}
+    else{deny(plan,p,receipt);yes(killed.get()==1);}
+    yes(receipt.isConsumed()&&!plan.permitsNext(S,9));
+   }
+  }
+  try{P50OriginalEngineConfig.claimNext(pb());throw new AssertionError("unarmed Next path");}
+  catch(IOException expected){count++;}
   System.out.println("ORIGINAL_CONFIG_HANDOFF_JVM_NEGATIVES=PASS checks="+count);
   System.out.println("ORIGINAL_CONFIG_REAL_ART_AND_BINDER=NOT_ATTESTED_BY_JVM");
  }

@@ -33,6 +33,10 @@ final class NextPlatformAccount {
     private static final int MAX_ENVELOPE = 65_536;
     private static Attempt attempt;
     private static Grant selected;
+    private static Object restoring;
+    private static Restore restore = Restore.UNCHECKED;
+
+    enum Restore { UNCHECKED, CHECKING, RETRY, COMPLETE, ERASURE_FAILED }
 
     static final class Grant implements OriginalAccountModelEgress.Credential {
         final Context application;
@@ -71,17 +75,61 @@ final class NextPlatformAccount {
 
     static synchronized boolean signingIn() { return attempt != null; }
 
+    static synchronized Restore restoreState() { return restore; }
+
+    static void restore(Context context, boolean retry) throws IOException {
+        Context app = NextLocalEngine.requireHost(context);
+        Object ticket = new Object();
+        synchronized (NextPlatformAccount.class) {
+            if (selected != null || attempt != null || restoring != null ||
+                    (restore != Restore.UNCHECKED && !(retry && restore == Restore.RETRY))) return;
+            restoring = ticket;
+            restore = Restore.CHECKING;
+        }
+        new Thread(() -> restoreVerified(app, ticket), "dsh-next-platform-restore").start();
+    }
+
+    private static void restoreVerified(Context app, Object ticket) {
+        Grant verified = null;
+        boolean invalid = false, retry = false;
+        try {
+            NextGrantEnvelope.Record record;
+            synchronized (NextPlatformAccount.class) {
+                if (restoring != ticket) return;
+                record = NextAccountVault.read(app);
+            }
+            if (record != null) {
+                verified = fetchGrant(app, null, record.token);
+                if (!record.scope.equals(verified.accountScope)) {
+                    verified = null;
+                    invalid = true;
+                }
+            }
+        } catch (Expired | ProfileIdentity | NextAccountVault.Invalid rejected) {
+            invalid = true;
+        } catch (IOException | JSONException | RuntimeException unavailable) {
+            retry = true;
+        }
+        synchronized (NextPlatformAccount.class) {
+            if (restoring != ticket) return;
+            restoring = null;
+            selected = verified;
+            restore = invalid && !NextAccountVault.erase(app) ? Restore.ERASURE_FAILED :
+                    retry ? Restore.RETRY : Restore.COMPLETE;
+        }
+    }
+
     static void verifyForLaunch(Grant exact) throws IOException {
         try {
             JSONObject profile = data(request(null, "/auth-api/v0/users/current", "GET", null, exact.currentToken()));
-            if (!exact.accountScope.equals(scopeFor(profile.getString("id")))) {
+            if (!exact.accountScope.equals(scopeFor(profileId(profile)))) {
                 revoke(exact, false);
                 throw new IOException("NEXT_ACCOUNT_PROFILE_CHANGED");
             }
             exact.currentToken();
-        } catch (Expired expired) {
+        } catch (Expired | ProfileIdentity invalid) {
             revoke(exact, false);
-            throw expired;
+            throw invalid;
         } catch (JSONException malformed) {
             throw new IOException("NEXT_ACCOUNT_PROFILE_REQUIRED");
         }
@@ -107,6 +155,10 @@ final class NextPlatformAccount {
             if (attempt != null) throw new IOException("NEXT_ACCOUNT_SIGN_IN_PENDING");
             pending = new Attempt(app);
             attempt = pending;
+            if (restoring != null) {
+                restoring = null;
+                restore = Restore.RETRY;
+            }
         }
         new Thread(() -> {
             boolean authorized = false;
@@ -115,8 +167,10 @@ final class NextPlatformAccount {
                 Grant previous;
                 synchronized (NextPlatformAccount.class) {
                     if (attempt != pending || pending.cancelled) throw new IOException("NEXT_ACCOUNT_CANCELLED");
+                    NextAccountVault.save(app, new NextGrantEnvelope.Record(grant.accountScope, grant.token));
                     previous = selected;
                     selected = grant;
+                    restore = Restore.COMPLETE;
                 }
                 retire(previous, false);
                 authorized = true;
@@ -146,16 +200,26 @@ final class NextPlatformAccount {
         exact.close();
     }
 
-    static void signOut(Context app) {
+    static boolean signOut(Context app) {
         cancel();
-        Grant grant = selected(app);
-        if (grant != null) revoke(grant, true);
+        Grant previous;
+        boolean erased;
+        synchronized (NextPlatformAccount.class) {
+            restoring = null;
+            previous = selected(app);
+            selected = null;
+            erased = NextAccountVault.erase(app);
+            restore = erased ? Restore.COMPLETE : Restore.ERASURE_FAILED;
+        }
+        retire(previous, true);
+        return erased;
     }
 
     private static void revoke(Grant exact, boolean remoteLogout) {
         synchronized (NextPlatformAccount.class) {
             if (selected != exact) return;
             selected = null;
+            restore = NextAccountVault.erase(exact.application) ? Restore.COMPLETE : Restore.ERASURE_FAILED;
         }
         retire(exact, remoteLogout);
     }
@@ -174,13 +238,37 @@ final class NextPlatformAccount {
     }
 
     private static String scopeFor(String identifier) throws IOException {
-        if (identifier.isEmpty() || identifier.length() > 256) throw new IOException("NEXT_ACCOUNT_PROFILE_REQUIRED");
         byte[] scope = (NextAccountProtocol.ORIGIN + "\n" + identifier).getBytes(StandardCharsets.UTF_8);
         return OriginalClientPlugin.sha(scope, scope.length);
     }
 
+    private static String profileId(JSONObject profile) throws ProfileIdentity {
+        Object value = profile.opt("id");
+        if (!(value instanceof String) || ((String) value).trim().isEmpty() || ((String) value).length() > 256)
+            throw new ProfileIdentity();
+        return (String) value;
+    }
+
+    private static Grant fetchGrant(Context app, Attempt owner, String token) throws IOException, JSONException {
+        if (token == null || token.startsWith("dsh_mock_") || "dsh-host-grant-reference".equals(token) ||
+                !token.matches("[!-~]{1,8192}")) throw new IOException("NEXT_ACCOUNT_GRANT_REQUIRED");
+        JSONObject profile = data(request(owner, "/auth-api/v0/users/current", "GET", null, token));
+        String identifier = profileId(profile);
+        JSONObject verified = new JSONObject().put("id", identifier).put("email", profile.getString("email"));
+        JSONObject identity = profile.optJSONObject("id_profile");
+        if (identity != null) verified.put("id_profile", new JSONObject()
+                .put("name", identity.optString("name", "")).put("picture", JSONObject.NULL));
+        JSONObject projection = new JSONObject().put("code", 0).put("data", new JSONObject()
+                .put("biz_code", 0).put("biz_data", verified));
+        return new Grant(app, token, identifier, projection);
+    }
+
     private static final class Expired extends IOException {
         Expired() { super("NEXT_ACCOUNT_TOKEN_EXPIRED"); }
+    }
+
+    private static final class ProfileIdentity extends IOException {
+        ProfileIdentity() { super("NEXT_ACCOUNT_PROFILE_REQUIRED"); }
     }
 
     private static final class Attempt {
@@ -232,22 +320,12 @@ final class NextPlatformAccount {
                                 .put("code", code).put("code_verifier", verifier).put("redirect_uri", redirect)
                                 .put("device_id", deviceId(app)).put("device_model", "android-" + Build.SUPPORTED_ABIS[0])
                                 .put("os_version", "android " + Build.VERSION.RELEASE), null));
-                        String token = answer.getString("token");
-                        if (token.startsWith("dsh_mock_") || !token.matches("[!-~]{1,8192}"))
-                            throw new IOException("NEXT_ACCOUNT_GRANT_REQUIRED");
                         String completion = NextAccountProtocol.platformPage(answer.getString("authorized_url"),
                                 "/dsh/authorized").toASCIIString();
-                        JSONObject profile = data(request(this, "/auth-api/v0/users/current", "GET", null, token));
-                        String identifier = profile.getString("id");
-                        if (identifier.isEmpty() || identifier.length() > 256) throw new IOException("NEXT_ACCOUNT_PROFILE_REQUIRED");
-                        JSONObject verified = new JSONObject().put("id", identifier).put("email", profile.getString("email"));
-                        JSONObject identity = profile.optJSONObject("id_profile");
-                        if (identity != null) verified.put("id_profile", new JSONObject()
-                                .put("name", identity.optString("name", "")).put("picture", JSONObject.NULL));
-                        JSONObject projection = new JSONObject().put("code", 0).put("data", new JSONObject()
-                                .put("biz_code", 0).put("biz_data", verified));
+                        Object token = answer.opt("token");
+                        if (!(token instanceof String)) throw new IOException("NEXT_ACCOUNT_GRANT_REQUIRED");
+                        Grant grant = fetchGrant(app, this, (String) token);
                         remaining(deadline);
-                        Grant grant = new Grant(app, token, identifier, projection);
                         exchanged = true;
                         reply(callback, "303 See Other", "", completion);
                         return grant;

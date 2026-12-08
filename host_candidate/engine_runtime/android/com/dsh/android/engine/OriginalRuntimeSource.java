@@ -81,12 +81,21 @@ final class OriginalRuntimeSource implements AutoCloseable {
     }
 
     void streamEngine(OutputStream childInput) throws IOException {
+        streamEngine(childInput, false);
+    }
+
+    void streamFreshConfig(OutputStream childInput) throws IOException {
+        streamEngine(childInput, true);
+    }
+
+    private void streamEngine(OutputStream childInput, boolean freshConfig) throws IOException {
         ZipEntry entry = archive.getEntry("assets/engine.bin");
         if (entry == null || entry.isDirectory() || entry.getSize() != MODULE_ARCHIVE_BYTES) {
             throw denied("MAIN_OWNER_RESOURCE_ENTRY");
         }
         try (InputStream original = archive.getInputStream(entry)) {
-            P50ModuleStream.writeOriginalForService(original, childInput);
+            if (freshConfig) P50ModuleStream.writeOriginal(original, childInput);
+            else P50ModuleStream.writeOriginalForService(original, childInput);
         }
     }
 
