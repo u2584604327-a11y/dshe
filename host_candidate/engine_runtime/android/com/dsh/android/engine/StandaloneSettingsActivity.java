@@ -21,7 +21,7 @@ import java.io.IOException;
 public final class StandaloneSettingsActivity extends Activity {
     private static final int PICK_BACKUP = 892;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private TextView engineStatus;
+    private TextView engineStatus, accountStatus;
     private Button start, stop, importBackup, enterAccount, enterGuest, signIn, signOut, retryAccount;
     private boolean importing;
     private boolean erasingAccount;
@@ -32,6 +32,16 @@ public final class StandaloneSettingsActivity extends Activity {
             boolean login = NextPlatformAccount.signingIn();
             boolean account = NextPlatformAccount.selected(getApplicationContext()) != null;
             NextPlatformAccount.Restore recovery = NextPlatformAccount.restoreState();
+            String feedback;
+            switch (recovery) {
+                case CHECKING: feedback = "正在向 DeepSeek 核实上次登录"; break;
+                case RETRY: feedback = "暂时无法核实上次登录，联网后可重试"; break;
+                case REAUTHENTICATE: feedback = "已保存的 DeepSeek 授权已失效，请重新登录"; break;
+                case ERASURE_FAILED: feedback = "无法清除已保存的登录状态，请重试退出"; break;
+                default: feedback = "";
+            }
+            if (!feedback.contentEquals(accountStatus.getText())) accountStatus.setText(feedback);
+            accountStatus.setVisibility(feedback.isEmpty() ? TextView.GONE : TextView.VISIBLE);
             String signInLabel = login ? "取消 DeepSeek 登录" : account ? "切换 DeepSeek 账户" : "登录 DeepSeek";
             if (!signInLabel.contentEquals(signIn.getText())) signIn.setText(signInLabel);
             signIn.setEnabled(!erasingAccount && !importing);
@@ -68,6 +78,9 @@ public final class StandaloneSettingsActivity extends Activity {
         content.setPadding(padding, padding, padding, padding);
         engineStatus = new TextView(this);
         content.addView(engineStatus);
+        accountStatus = new TextView(this);
+        accountStatus.setVisibility(TextView.GONE);
+        content.addView(accountStatus);
         start = button(content, "启动本地工作区", () -> {
             try {
                 if (NextLocalEngine.start(getApplicationContext())) finish();

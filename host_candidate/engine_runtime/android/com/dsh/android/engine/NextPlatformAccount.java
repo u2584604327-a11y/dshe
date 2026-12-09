@@ -36,7 +36,7 @@ final class NextPlatformAccount {
     private static Object restoring;
     private static Restore restore = Restore.UNCHECKED;
 
-    enum Restore { UNCHECKED, CHECKING, RETRY, COMPLETE, ERASURE_FAILED }
+    enum Restore { UNCHECKED, CHECKING, RETRY, COMPLETE, REAUTHENTICATE, ERASURE_FAILED }
 
     static final class Grant implements OriginalAccountModelEgress.Credential {
         final Context application;
@@ -114,8 +114,8 @@ final class NextPlatformAccount {
             if (restoring != ticket) return;
             restoring = null;
             selected = verified;
-            restore = invalid && !NextAccountVault.erase(app) ? Restore.ERASURE_FAILED :
-                    retry ? Restore.RETRY : Restore.COMPLETE;
+            if (invalid) restore = NextAccountVault.erase(app) ? Restore.REAUTHENTICATE : Restore.ERASURE_FAILED;
+            else restore = retry ? Restore.RETRY : Restore.COMPLETE;
         }
     }
 
@@ -219,7 +219,8 @@ final class NextPlatformAccount {
         synchronized (NextPlatformAccount.class) {
             if (selected != exact) return;
             selected = null;
-            restore = NextAccountVault.erase(exact.application) ? Restore.COMPLETE : Restore.ERASURE_FAILED;
+            if (!NextAccountVault.erase(exact.application)) restore = Restore.ERASURE_FAILED;
+            else restore = remoteLogout ? Restore.COMPLETE : Restore.REAUTHENTICATE;
         }
         retire(exact, remoteLogout);
     }

@@ -38,12 +38,20 @@ const endpoint='https://api.deepseek.com/anthropic/v1/messages';
 const options={method:'POST',redirect:'error',headers:{'x-dsh-auth-token':'dsh-host-grant-reference'},body:'{}'};
 await assert.rejects(accountFetch('https://api.deepseek.com/anthropic/v1/files',options),{code:'MODEL_ROUTE_OR_GRANT_REQUIRED'});
 await assert.rejects(accountFetch(endpoint,{...options,headers:{'x-dsh-auth-token':'worker-supplied-token'}}),{code:'MODEL_ROUTE_OR_GRANT_REQUIRED'});
+await assert.rejects(accountFetch(endpoint,{...options,headers:{...options.headers,'anthropic-beta':'files-api-2025-04-14'}}),
+  {code:'MODEL_REQUEST_OPTIONS'});
 await assert.rejects(accountFetch(endpoint,options),{code:'MODEL_LAUNCH_SCOPE_REQUIRED'});
-const response=await accountFetch(endpoint,options);
+const response=await accountFetch(endpoint,{...options,headers:{...options.headers,
+  'anthropic-beta':'mid-conversation-tool-changes-2026-07-01','x-deepseek-harness-compact':'1'}});
 assert.equal(response.status,200);
 assert.equal(response.headers.get('content-type'),'text/event-stream');
 const reader=response.body.getReader();
 assert.equal(new TextDecoder().decode((await reader.read()).value),'data: one\n\n');
+await assert.rejects(accountFetch(endpoint,options),{code:'MODEL_ROUTE_BUSY'});
+const profile=await accountFetch('https://platform.deepseek.com/auth-api/v0/users/current',{
+  method:'GET',redirect:'error',headers:options.headers
+});
+assert.deepEqual(await profile.json(),{account:'disposable-profile'});
 assert.equal(new TextDecoder().decode((await reader.read()).value),'data: two\n\n');
 assert.equal((await reader.read()).done,true);
 const controller=new AbortController();

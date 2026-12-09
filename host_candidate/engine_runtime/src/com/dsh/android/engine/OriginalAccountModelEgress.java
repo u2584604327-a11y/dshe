@@ -30,6 +30,8 @@ import javax.net.ssl.SSLSocketFactory;
  * authenticated transport must supply an exact launch owner and generation. */
 final class OriginalAccountModelEgress implements AutoCloseable {
     static final String HOST = "api.deepseek.com";
+    static final int TOOL_CHANGES = 1, COMPACTION = 2;
+    static final int MESSAGE_OPTIONS = TOOL_CHANGES | COMPACTION;
     private static final int MAX_REQUEST = 8 * 1024 * 1024;
     private static final long MAX_RESPONSE = 64L * 1024 * 1024;
     private static final long RATE_WINDOW = TimeUnit.MINUTES.toNanos(1);
@@ -94,11 +96,16 @@ final class OriginalAccountModelEgress implements AutoCloseable {
         approvedToken = fingerprint(checkToken(credential.currentToken()));
     }
 
-    synchronized Exchange begin(Object exactOwner, long exactGeneration, Operation operation, byte[] json)
+    Exchange begin(Object exactOwner, long exactGeneration, Operation operation, byte[] json) throws IOException {
+        return begin(exactOwner, exactGeneration, operation, 0, json);
+    }
+
+    synchronized Exchange begin(Object exactOwner, long exactGeneration, Operation operation, int options, byte[] json)
             throws IOException {
         if (!isFor(exactOwner, exactGeneration))
             throw new IOException("MODEL_SCOPE_REVOKED_OR_FOREIGN");
-        if (operation == null || json == null || (operation != Operation.MESSAGES && json.length > 0)
+        if (operation == null || json == null || (options & ~MESSAGE_OPTIONS) != 0 ||
+                (operation != Operation.MESSAGES && (json.length > 0 || options != 0))
                 || (operation == Operation.MESSAGES && (json.length == 0 || json.length > MAX_REQUEST)))
             throw new IOException("MODEL_REQUEST_BOUND");
         long now = System.nanoTime();
@@ -106,8 +113,9 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             windowStart = now;
             admitted = 0;
         }
-        if (active.size() >= 2 || admitted >= 24) throw new IOException("MODEL_RATE_LIMIT");
-        Exchange result = new Exchange(operation, json.clone());
+        if (admitted >= 24 || active.stream().anyMatch(exchange -> exchange.operation == operation))
+            throw new IOException("MODEL_RATE_LIMIT");
+        Exchange result = new Exchange(operation, options, json.clone());
         active.add(result);
         admitted++;
         return result;
@@ -136,6 +144,7 @@ final class OriginalAccountModelEgress implements AutoCloseable {
 
     final class Exchange extends InputStream {
         private final Operation operation;
+        private final int options;
         private byte[] payload;
         private final long expiresAt = System.nanoTime() + MAX_LIFETIME;
         private final ScheduledFuture<?> deadline;
@@ -149,8 +158,9 @@ final class OriginalAccountModelEgress implements AutoCloseable {
         private long remaining = -1, chunkRemaining, received;
         private boolean chunkNeedsDelimiter;
 
-        Exchange(Operation operation, byte[] payload) {
+        Exchange(Operation operation, int options, byte[] payload) {
             this.operation = operation;
+            this.options = options;
             this.payload = payload;
             deadline = DEADLINES.schedule(() -> {
                 expired = true;
@@ -188,6 +198,9 @@ final class OriginalAccountModelEgress implements AutoCloseable {
                 try { output.write(auth); } finally { Arrays.fill(auth, (byte) 0); }
                 headers = operation == Operation.MESSAGES ? "\r\nContent-Type: application/json"
                         + "\r\nanthropic-version: 2023-06-01\r\nContent-Length: " + body.length : "";
+                if ((options & TOOL_CHANGES) != 0)
+                    headers += "\r\nanthropic-beta: mid-conversation-tool-changes-2026-07-01";
+                if ((options & COMPACTION) != 0) headers += "\r\nx-deepseek-harness-compact: 1";
                 output.write((headers + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                 output.write(body);
                 output.flush();

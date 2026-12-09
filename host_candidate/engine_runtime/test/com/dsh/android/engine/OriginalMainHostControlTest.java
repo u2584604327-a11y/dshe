@@ -171,18 +171,28 @@ public final class OriginalMainHostControlTest {
      try(OriginalAccountModelEgress foreign=new OriginalAccountModelEgress(a.launch,a.epoch+1,()->"local-owner-fixture")){
       deniedStore(()->a.process.installAccountModelEgress(a.launch,foreign),"MODEL_LAUNCH_SCOPE_REQUIRED");
      }
-     OriginalAccountModelEgress exact=new OriginalAccountModelEgress(a.launch,a.epoch,()->"local-owner-fixture",
+     OriginalAccountModelEgress.Credential credential=new OriginalAccountModelEgress.Credential(){
+      @Override public String currentToken(){return "local-owner-fixture";}
+      @Override public byte[] profileEnvelope(){return "{}".getBytes(StandardCharsets.UTF_8);}
+     };
+     OriginalAccountModelEgress exact=new OriginalAccountModelEgress(a.launch,a.epoch,credential,
          exchange->{throw new AssertionError("owner_lifecycle_control_must_not_dial");});
      a.process.installAccountModelEgress(a.launch,exact);
-     deniedStore(()->a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,new byte[0]),
+     try(OriginalAccountModelEgress.Exchange profile=a.process.openAccountModelRequest(
+         OriginalAccountModelEgress.Operation.PROFILE,0,new byte[0])){
+      yes(profile.start().status==200,"before_ready_profile_uses_local_verified_projection");
+     }
+     deniedStore(()->a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,0,new byte[0]),
+         "MODEL_LAUNCH_SCOPE_REQUIRED");
+     deniedStore(()->a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.MESSAGES,0,new byte[]{1}),
          "MODEL_LAUNCH_SCOPE_REQUIRED");
     }
     deniedReady(a.process,ownUrl);
     yes(!OriginalMainStartup.permitsVerifiedAnnouncement(a.process,announcement),"stdout_before_http_proof_not_ready");
     yes(a.process.getInputStream().read()==-1,"raw_startup_line_not_exposed_before_proof");
     a.login();OriginalMainStartup.requireVerifiedReady(a.process,ownUrl);
-    if(generation==0)a.pendingModel=a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,new byte[0]);
-    else deniedStore(()->a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,new byte[0]),
+    if(generation==0)a.pendingModel=a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.CATALOG,0,new byte[0]);
+    else deniedStore(()->a.process.openAccountModelRequest(OriginalAccountModelEgress.Operation.PROFILE,0,new byte[0]),
         "MODEL_LAUNCH_SCOPE_REQUIRED");
     Reply status=request(port,"/api/dsh-android/privileged",a.cookie,"{}");
     yes(status.status==403&&status.body.length==0,"isolated_mobile_privilege_post_denied");

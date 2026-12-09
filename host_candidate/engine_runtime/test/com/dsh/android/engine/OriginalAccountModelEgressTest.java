@@ -113,11 +113,30 @@ public final class OriginalAccountModelEgressTest {
         return egress.begin(OWNER, GENERATION, operation, body);
     }
 
+    private static void expiredUploads() throws Exception {
+        java.util.List<Integer> retired = new java.util.ArrayList<>();
+        try (AccountModelWire wire = new AccountModelWire((op, flags, body) -> {
+            throw new AssertionError("expired_upload_reached_egress");
+        }, (type, id, body) -> {
+            if (type == AccountModelWire.ERROR) retired.add(id);
+        }, op -> true)) {
+            wire.accept(AccountModelWire.BEGIN, 1, new byte[]{1, 0, 0, 0, 2, 0});
+            wire.accept(AccountModelWire.BEGIN, 2, new byte[]{2, 0, 0, 0, 0, 0});
+            wire.expireUpload(System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+            yes(retired.equals(java.util.Arrays.asList(1, 2)), "both_pending_routes_expire");
+            wire.accept(AccountModelWire.COMMIT, 2, EMPTY);
+            wire.accept(AccountModelWire.UPLOAD, 1, new byte[]{1, 2});
+            wire.accept(AccountModelWire.COMMIT, 1, EMPTY);
+            denied("MODEL_WIRE_PROTOCOL", () -> wire.accept(AccountModelWire.COMMIT, 2, EMPTY));
+            denied("MODEL_WIRE_PROTOCOL", () -> wire.accept(AccountModelWire.COMMIT, 1, EMPTY));
+        }
+    }
+
     private static void wireControl(SSLContext tls, ExecutorService tasks, String node, String source) throws Exception {
         try (SSLServerSocket listener=(SSLServerSocket)tls.getServerSocketFactory()
                 .createServerSocket(0,2,InetAddress.getLoopbackAddress())) {
             listener.setSoTimeout(4000);
-            CountDownLatch firstFrame = new CountDownLatch(1);
+            CountDownLatch profileComplete = new CountDownLatch(1);
             Future<?> upstream = tasks.submit(() -> {
                 for (int index=0;index<2;index++) try (SSLSocket peer=(SSLSocket)listener.accept()) {
                     peer.setSoTimeout(4000);
@@ -125,10 +144,13 @@ public final class OriginalAccountModelEgressTest {
                     if(!headers.startsWith("POST /anthropic/v1/messages HTTP/1.1\r\n")||
                         !headers.contains("x-dsh-auth-token: "+FIXTURE_TOKEN+"\r\n")||
                         !"{}".equals(take(peer.getInputStream(),2)))throw new IOException("wire_upstream_scope");
+                    if(headers.contains("anthropic-beta: mid-conversation-tool-changes-2026-07-01\r\n")!=(index==0)||
+                       headers.contains("x-deepseek-harness-compact: 1\r\n")!=(index==0))
+                        throw new IOException("wire_upstream_fixed_options");
                     write(peer,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
                     if(index==0){
                         write(peer,"b\r\ndata: one\n\n\r\n");
-                        if(!firstFrame.await(3,TimeUnit.SECONDS))throw new IOException("wire_stream_buffered");
+                        if(!profileComplete.await(3,TimeUnit.SECONDS))throw new IOException("wire_profile_blocked_by_stream");
                         write(peer,"b\r\ndata: two\n\n\r\n0\r\n\r\n");
                     }else{
                         write(peer,"d\r\ndata: first\n\n\r\n");
@@ -140,18 +162,24 @@ public final class OriginalAccountModelEgressTest {
             Process child = new ProcessBuilder(node,"--permission","--allow-fs-read="+source,source)
                     .redirectError(ProcessBuilder.Redirect.INHERIT).start();
             AtomicInteger admission = new AtomicInteger();
+            OriginalAccountModelEgress.Credential account = new OriginalAccountModelEgress.Credential() {
+                @Override public String currentToken() { return FIXTURE_TOKEN; }
+                @Override public byte[] profileEnvelope() {
+                    return "{\"account\":\"disposable-profile\"}".getBytes(StandardCharsets.US_ASCII);
+                }
+            };
             try (DataInputStream input=new DataInputStream(child.getInputStream());
                  DataOutputStream output=new DataOutputStream(child.getOutputStream());
-                 OriginalAccountModelEgress egress=new OriginalAccountModelEgress(OWNER,GENERATION,()->FIXTURE_TOKEN,
+                 OriginalAccountModelEgress egress=new OriginalAccountModelEgress(OWNER,GENERATION,account,
                      exchange->{
                          Socket raw=new Socket();exchange.ownConnection(raw);
                          raw.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),listener.getLocalPort()),2000);
                          return OriginalAccountModelEgress.authenticateTls(exchange,raw,tls.getSocketFactory());
                      });
-                 AccountModelWire wire=new AccountModelWire((op,body)->begin(egress,op,body),(type,id,bytes)->{
+                 AccountModelWire wire=new AccountModelWire((op,flags,body)->egress.begin(OWNER,GENERATION,op,flags,body),(type,id,bytes)->{
                      output.writeByte(type);output.writeInt(id);output.writeInt(bytes.length);output.write(bytes);output.flush();
-                     if(type==AccountModelWire.BODY&&id==2)firstFrame.countDown();
-                 },()->admission.incrementAndGet()>1)) {
+                     if(type==AccountModelWire.END&&id==3)profileComplete.countDown();
+                 },op->admission.incrementAndGet()>1)) {
                 Future<?> piping=tasks.submit(()->{
                     for(;;){
                         final int type;
@@ -163,10 +191,10 @@ public final class OriginalAccountModelEgressTest {
                 });
                 yes(child.waitFor(12,TimeUnit.SECONDS)&&child.exitValue()==0,"node_wire_control_exit");
                 piping.get(3,TimeUnit.SECONDS);upstream.get(3,TimeUnit.SECONDS);
-                yes(admission.get()==3,"wire_denial_then_two_requests");
+                yes(admission.get()==4,"wire_denial_two_streams_and_concurrent_profile");
             } finally { if(child.isAlive())child.destroyForcibly(); }
         }
-        System.out.println("ORIGINAL_ACCOUNT_MODEL_NODE_PIPE_STREAM_CANCEL_AND_DENIAL=PASS_HOST");
+        System.out.println("ORIGINAL_ACCOUNT_MODEL_NODE_PIPE_CONCURRENT_PROFILE_STREAM_CANCEL_AND_DENIAL=PASS_HOST");
     }
 
     public static void main(String[] args) throws Exception {
@@ -202,6 +230,10 @@ public final class OriginalAccountModelEgressTest {
             denied("MODEL_SCOPE_REVOKED_OR_FOREIGN", () -> egress.begin(new Object(), GENERATION, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
             denied("MODEL_SCOPE_REVOKED_OR_FOREIGN", () -> egress.begin(OWNER, GENERATION - 1, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
             denied("MODEL_REQUEST_BOUND", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, new byte[1]));
+            denied("MODEL_REQUEST_BOUND", () -> egress.begin(OWNER, GENERATION,
+                    OriginalAccountModelEgress.Operation.PROFILE, OriginalAccountModelEgress.TOOL_CHANGES, EMPTY));
+            denied("MODEL_REQUEST_BOUND", () -> egress.begin(OWNER, GENERATION,
+                    OriginalAccountModelEgress.Operation.MESSAGES, 4, new byte[]{1}));
             denied("MODEL_REQUEST_BOUND", () -> begin(egress, OriginalAccountModelEgress.Operation.MESSAGES, new byte[8*1024*1024+1]));
             credential.set("new-generation-credential");
             denied("MODEL_ACCOUNT_GRANT_CHANGED", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
@@ -211,10 +243,11 @@ public final class OriginalAccountModelEgressTest {
             credential.set(FIXTURE_TOKEN);
             denied("MODEL_TRANSPORT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
             try (OriginalAccountModelEgress.Exchange one = begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY);
-                    OriginalAccountModelEgress.Exchange two = begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY)) {
+                    OriginalAccountModelEgress.Exchange two = begin(egress, OriginalAccountModelEgress.Operation.PROFILE, EMPTY);
+                    OriginalAccountModelEgress.Exchange three = begin(egress, OriginalAccountModelEgress.Operation.MESSAGES, new byte[]{1})) {
                 denied("MODEL_RATE_LIMIT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
             }
-            for (int i = 0; i < 19; i++) begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).close();
+            for (int i = 0; i < 18; i++) begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).close();
             denied("MODEL_RATE_LIMIT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY));
         }
 
@@ -345,6 +378,7 @@ public final class OriginalAccountModelEgressTest {
                     denied("MODEL_TRANSPORT", () -> begin(egress, OriginalAccountModelEgress.Operation.CATALOG, EMPTY).start());
                 }
             });
+            expiredUploads();
             if(args.length==3)wireControl(tls,tasks,args[1],args[2]);
         } finally { tasks.shutdownNow(); }
         System.out.println("ORIGINAL_ACCOUNT_MODEL_TLS_SCOPE_STREAM_CANCEL_AND_NEGATIVES=PASS_HOST checks=" + checks);

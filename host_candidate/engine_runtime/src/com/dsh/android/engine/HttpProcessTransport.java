@@ -209,12 +209,16 @@ final class HttpProcessTransport extends Process implements Closeable {
     accountModelEgressInstalled=true;
   }
   synchronized OriginalAccountModelEgress.Exchange openAccountModelRequest(
-      OriginalAccountModelEgress.Operation operation,byte[] json)throws IOException {
-    if(!hasAccountModelGrant())throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
-    return accountModelEgress.begin(launchOwner,ownerEpoch,operation,json);
+      OriginalAccountModelEgress.Operation operation,int options,byte[] json)throws IOException {
+    if(!hasAccountModelGrant(operation))throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
+    return accountModelEgress.begin(launchOwner,ownerEpoch,operation,options,json);
   }
-  private synchronized boolean hasAccountModelGrant(){
-    return accountModelEgress!=null&&accountModelEgress.isFor(launchOwner,ownerEpoch)&&hasCurrentReadyProof();
+  private synchronized boolean hasAccountModelGrant(OriginalAccountModelEgress.Operation operation){
+    // The original account service can ask for the already verified local profile during startup.
+    // Only the real Ready proof admits upstream HTTP requests.
+    return accountModelEgress!=null&&accountModelEgress.isFor(launchOwner,ownerEpoch)&&
+        !stopping.get()&&!closed.get()&&child.isAlive()&&
+        (operation==OriginalAccountModelEgress.Operation.PROFILE||hasCurrentReadyProof());
   }
   private void revokeFromAccountWorker(int id,byte[] data)throws IOException{
     if(!nextAccount||id!=0||data.length!=0)throw new IOException("MODEL_REVOKE_FRAME");

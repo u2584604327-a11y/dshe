@@ -3,12 +3,14 @@ function createAccountModelWire(sendFrame) {
   const BEGIN=29, UPLOAD=30, COMMIT=31, CANCEL=32, PULL=33;
   const HEADERS=34, BODY=35, END=36, ERROR=37, UPLOAD_READY=38;
   const decode=new TextDecoder('utf-8',{fatal:true});
-  let nextId=0, current, closed=false;
+  const requests=new Map(), routes=new Set();
+  let nextId=0, closed=false;
 
   function fault(code) { return Object.assign(new Error(code),{code}); }
   function finish(request,cause,notify=false) {
-    if(current!==request)return;
-    current=undefined;
+    if(requests.get(request.id)!==request)return;
+    requests.delete(request.id);
+    routes.delete(request.operation);
     request.signal?.removeEventListener('abort',request.abort);
     clearTimeout(request.timer);
     if(cause){
@@ -23,8 +25,8 @@ function createAccountModelWire(sendFrame) {
     const {type,id,length,data}=frame;
     if(type<HEADERS||type>UPLOAD_READY)return false;
     if(id<=0||id>nextId)throw fault('E_DSH_MODEL_WIRE_ID');
-    const request=current;
-    if(request?.id!==id){if(type===BODY)data.fill(0);return true;}
+    const request=requests.get(id);
+    if(!request){if(type===BODY)data.fill(0);return true;}
     switch(type){
       case UPLOAD_READY:
         if(length||request.accepted)throw fault('E_DSH_MODEL_WIRE_UPLOAD');
@@ -84,34 +86,39 @@ function createAccountModelWire(sendFrame) {
       default: throw fault('E_DSH_MODEL_WIRE_FRAME');
     }
   }
-  async function request(operation,bytes,signal) {
-    if(closed||current||nextId>=0x7fffffff)throw fault('MODEL_WIRE_UNAVAILABLE');
+  async function request(operation,options,bytes,signal) {
+    if(closed||nextId>=0x7fffffff)throw fault('MODEL_WIRE_UNAVAILABLE');
+    if(routes.has(operation))throw fault('MODEL_ROUTE_BUSY');
     if(signal?.aborted)throw signal.reason;
-    const active={id:++nextId,signal,admitted:Promise.withResolvers(),response:Promise.withResolvers()};
+    const active={id:++nextId,operation,signal,admitted:Promise.withResolvers(),response:Promise.withResolvers()};
     // Either phase may fail before its promise is first awaited.
     active.admitted.promise.catch(()=>{});
     active.response.promise.catch(()=>{});
     active.abort=()=>finish(active,signal.reason??fault('MODEL_CANCELLED'),true);
-    current=active;
+    requests.set(active.id,active);
+    routes.add(operation);
     signal?.addEventListener('abort',active.abort,{once:true});
     active.timer=setTimeout(()=>finish(active,fault('MODEL_WIRE_TIMEOUT'),true),20000);
     try{
-      const metadata=Buffer.alloc(5);metadata[0]=operation;metadata.writeUInt32BE(bytes.length,1);
+      const metadata=Buffer.alloc(6);metadata[0]=operation;metadata.writeUInt32BE(bytes.length,1);metadata[5]=options;
       sendFrame(BEGIN,active.id,metadata);
       await active.admitted.promise;
-      if(current!==active) return await active.response.promise;
+      if(!requests.has(active.id)) return await active.response.promise;
       for(let offset=0;offset<bytes.length;offset+=16384){
-        if(current!==active)return await active.response.promise;
+        if(!requests.has(active.id))return await active.response.promise;
         sendFrame(UPLOAD,active.id,bytes.subarray(offset,offset+16384));
         if((offset&65535)===49152)await new Promise(resolve=>setImmediate(resolve));
       }
-      if(current!==active)return await active.response.promise;
+      if(!requests.has(active.id))return await active.response.promise;
       sendFrame(COMMIT,active.id);
       active.committed=true;
       return await active.response.promise;
     }catch(cause){finish(active,cause,true);throw cause;}
   }
-  return {apply,request,close(){closed=true;if(current)finish(current,fault('MODEL_PIPE_CLOSED'));}};
+  return {apply,request,close(){
+    closed=true;
+    for(const request of requests.values())finish(request,fault('MODEL_PIPE_CLOSED'));
+  }};
 }
 
 // Only audited DeepSeek adapter callsites receive this function. The reference
@@ -123,14 +130,20 @@ function createOriginalAccountFetch(modelWire) {
   return async (url,options)=>{
     const route=url===catalog&&options?.method==='GET'?0:url===messages&&options?.method==='POST'?1:
       url===profile&&options?.method==='GET'?2:-1;
-    const token=new Headers(options?.headers).get('x-dsh-auth-token');
+    const headers=new Headers(options?.headers);
+    const token=headers.get('x-dsh-auth-token');
     if(route<0||options?.redirect!=='error'||token!=='dsh-host-grant-reference'||
        (route!==1&&options.body!=null)||(route===1&&typeof options.body!=='string'))
       throw Object.assign(new Error('MODEL_ROUTE_OR_GRANT_REQUIRED'),{code:'MODEL_ROUTE_OR_GRANT_REQUIRED'});
+    const beta=headers.get('anthropic-beta'), compact=headers.get('x-deepseek-harness-compact');
+    if((beta!==null&&(route!==1||beta!=='mid-conversation-tool-changes-2026-07-01'))||
+       (compact!==null&&(route!==1||compact!=='1')))
+      throw Object.assign(new Error('MODEL_REQUEST_OPTIONS'),{code:'MODEL_REQUEST_OPTIONS'});
+    const flags=(beta===null?0:1)|(compact===null?0:2);
     const length=route===1?Buffer.byteLength(options.body):0;
     if(length>8*1024*1024||(route===1&&length===0))throw new RangeError('MODEL_REQUEST_BOUND');
     const body=route===1?Buffer.from(options.body):Buffer.alloc(0);
-    try{return await modelWire.request(route,body,options.signal);}
+    try{return await modelWire.request(route,flags,body,options.signal);}
     finally{body.fill(0);}
   };
 }
