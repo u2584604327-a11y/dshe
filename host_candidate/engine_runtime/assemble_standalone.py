@@ -136,6 +136,9 @@ def assemble(original, staged, output, build_tools):
     config_bootstrap = (SUPERVISOR.parents[5] / 'original_modules.mjs').read_bytes()
     if f'MODULE_BOOTSTRAP_SHA="{hashlib.sha256(config_bootstrap).hexdigest()}"' not in supervisor:
         raise ValueError('STANDALONE_CONFIG_BOOTSTRAP_PIN')
+    backup_codec = (Path(__file__).parent / 'backup_sessions.mjs').read_bytes()
+    if f'BACKUP_SHA="{hashlib.sha256(backup_codec).hexdigest()}"' not in supervisor:
+        raise ValueError('NEXT_BACKUP_CODEC_SHA')
     active_config = active_config_bootstrap(config_bootstrap)
     if f'ACTIVE_CONFIG_SHA="{hashlib.sha256(active_config).hexdigest()}"' not in supervisor:
         raise ValueError('STANDALONE_ACTIVE_CONFIG_PIN')
@@ -145,6 +148,7 @@ def assemble(original, staged, output, build_tools):
         replacements = {'AndroidManifest.xml': manifest, 'classes.dex': compiled.read('classes.dex')}
         extras = {'classes3.dex': (worker / 'dex/classes.dex').read_bytes(),
                   'assets/engine-next-main.mjs': bootstrap,
+                  'assets/next-backup-sessions.mjs': backup_codec,
                   'assets/next-original-entry.js': original_entry(base),
                   'assets/p50-original-modules.mjs': config_bootstrap, 'assets/next-active-config.mjs': active_config}
         if extras.keys() & set(base.namelist()):

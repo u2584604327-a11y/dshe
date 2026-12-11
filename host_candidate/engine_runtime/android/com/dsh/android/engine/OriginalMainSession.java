@@ -40,7 +40,7 @@ final class OriginalMainSession implements AutoCloseable {
   private OriginalAndroidWebLaunch launchOwner;
   private boolean environmentRevoked;
   private OriginalMainSession diagnosticChild;
-  private boolean subordinate;
+  private boolean subordinate,backupPreview;
   private volatile P50OriginalEngineConfig configOwner;
   private P184ChildStartReceipt configReceipt;
   private OriginalAndroidWebLaunch accountModelOwner;
@@ -184,20 +184,21 @@ final class OriginalMainSession implements AutoCloseable {
     }
   }
   private synchronized void startIfClaimed(){
-    if(closed.get()||!linked||startTransferred||(launchOwner==null&&configOwner==null))return;
+    if(closed.get()||!linked||startTransferred||(launchOwner==null&&configOwner==null&&!backupPreview))return;
     startTransferred=true;
     try{
       requireReceiver();
       if(configOwner!=null){
         if(!configOwner.permitsNext(session,epoch))throw new IOException("NEXT_CONFIG_LEASE_REQUIRED");
-      }else launchOwner.requireClaim(context);
+      }else if(!backupPreview)launchOwner.requireClaim(context);
       pipes=P68AndroidBinderIntake.HostPipes.create();
       intake=new P68AndroidBinderIntake(session,new P37RemoteProcess.RemoteControl(){
         public void requestGracefulStop(){control(P48FixedIsolatedChild.STOP);}
         public void requestForceStop(){control(P48FixedIsolatedChild.KILL);}
       },pipes,epoch);
       Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",1);
-      if(configOwner!=null)data.putInt("mode",subordinate?OriginalMainIsolatedService.ACTIVE_CONFIG:OriginalMainIsolatedService.FRESH_CONFIG);
+      if(backupPreview)data.putInt("mode",OriginalMainIsolatedService.BACKUP_PREVIEW);
+      else if(configOwner!=null)data.putInt("mode",subordinate?OriginalMainIsolatedService.ACTIVE_CONFIG:OriginalMainIsolatedService.FRESH_CONFIG);
       data.putLong("issued_ms",SystemClock.elapsedRealtime());data.putBundle("process_pipes",pipes.workerBundle());
       Message request=Message.obtain(null,P48FixedIsolatedChild.START);request.setData(data);request.replyTo=inbox;
       worker.send(request);
@@ -213,6 +214,16 @@ final class OriginalMainSession implements AutoCloseable {
         throw new IOException("MAIN_CHILD_CLAIM_DENIED");
       owner.claimFor(context);
       launchOwner=owner;
+      main.post(this::startIfClaimed);
+    }
+    return awaitProcess();
+  }
+  P37RemoteProcess awaitBackupPreview()throws IOException{
+    synchronized(this){
+      if(Looper.myLooper()==Looper.getMainLooper()||!NextLocalEngine.PACKAGE.equals(context.getPackageName())||
+          !bindRequested.get()||closed.get()||subordinate||accountModelOwner!=null||
+          !childClaimed.compareAndSet(false,true))throw new IOException("NEXT_BACKUP_CHILD_REQUIRED");
+      backupPreview=true;
       main.post(this::startIfClaimed);
     }
     return awaitProcess();

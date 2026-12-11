@@ -66,7 +66,7 @@ public final class P50OriginalNodeFixedChild {
   private boolean started;
   private WorkerPipes modulePipes;
   private boolean freshConfig,httpServices,webMainTest;
-  private boolean standaloneMain,nextDiagnostic,activeConfig;
+  private boolean standaloneMain,nextDiagnostic,activeConfig,backupPreview;
   private volatile MainStartupDeadline mainStartup;
   private volatile byte[] launchedEnvironment;
 
@@ -189,6 +189,13 @@ public final class P50OriginalNodeFixedChild {
     P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
     result.modulePipes=pipes;result.freshConfig=true;result.nextDiagnostic=true;
     return result;
+  }
+
+  public static P50OriginalNodeFixedChild nextBackupPreview(Context context,
+      Messenger host,String session,WorkerPipes pipes)throws IOException{
+    P50OriginalNodeFixedChild child=nextFreshDiagnostic(context,host,session,pipes);
+    child.backupPreview=true;
+    return child;
   }
 
   public static P50OriginalNodeFixedChild nextActiveDiagnostic(Context context,
@@ -508,7 +515,7 @@ public final class P50OriginalNodeFixedChild {
   }
   private String loadModuleBootstrap()throws Exception {
     byte[] bytes;
-    String asset=activeConfig?"next-active-config.mjs":standaloneMain?"engine-next-main.mjs":webMainTest?"engine-original-main.mjs":
+    String asset=backupPreview?"next-backup-sessions.mjs":activeConfig?"next-active-config.mjs":standaloneMain?"engine-next-main.mjs":webMainTest?"engine-original-main.mjs":
         httpServices?"engine-http-services.mjs":"p50-original-modules.mjs";
     try(InputStream input=context.getAssets().open(asset);
         ByteArrayOutputStream output=new ByteArrayOutputStream()) {
@@ -522,13 +529,14 @@ public final class P50OriginalNodeFixedChild {
     StringBuilder hash=new StringBuilder(64);
     for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))
       hash.append(String.format(Locale.ROOT,"%02x",b&255));
-    if(!(activeConfig?ACTIVE_CONFIG_SHA:standaloneMain?STANDALONE_BOOTSTRAP_SHA:webMainTest?MAIN_TEST_BOOTSTRAP_SHA:
+    if(!(backupPreview?BACKUP_SHA:activeConfig?ACTIVE_CONFIG_SHA:standaloneMain?STANDALONE_BOOTSTRAP_SHA:webMainTest?MAIN_TEST_BOOTSTRAP_SHA:
         httpServices?HTTP_BOOTSTRAP_SHA:MODULE_BOOTSTRAP_SHA).equals(hash.toString()))
       throw new SecurityException("P50_BOOTSTRAP_HASH_MISMATCH");
     return new String(bytes,StandardCharsets.UTF_8);
   }
   private static final String HTTP_BOOTSTRAP_SHA="c78ea5b631d5716d9cf3aa324613637f5a88919f0744058b382f4b8e503f30b1";
   private static final String MAIN_TEST_BOOTSTRAP_SHA="c25e4f8be63a7bc1a6b8d5ee114a6e81c5362febba3ab4c9387909b92cdafde3";
+  private static final String BACKUP_SHA="904bfd91dbf44f64731d5cbafe189a65e2ac5ef680ee374f1553d1411126cad0";
   private static final String ACTIVE_CONFIG_SHA="2f09566b990fe9169f1362e0c2d8860569c2645c033b2e28a9dd4be1bd87448a";
   private static final String STANDALONE_BOOTSTRAP_SHA="2929be9ab7a19976a5e3c658ded80c03e62ee8d6d328c9b1218cc4b27b5c008f";
   private static final String MODULE_BOOTSTRAP_SHA="bc0c4c874e617016de0bd909c7c665795a7d6ff728e8245677f4e71074bbf140";

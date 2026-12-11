@@ -40,7 +40,16 @@ final class StandaloneBackupDocument {
             if(!OsConstants.S_ISREG(attributes.st_mode)||attributes.st_size<=0||attributes.st_size>ARCHIVE_LIMIT)
                 throw new IOException("NEXT_IMPORT_SEEKABLE_DOCUMENT_REQUIRED");
             try(ZipFile zip=new ZipFile("/proc/self/fd/"+document.getFd())){
-                return StandaloneBackupImport.preview(zip,owner);
+                Context host=NextLocalEngine.requireHost(app);
+                NextLocalEngine.reserveConfiguration();
+                try(OriginalMainSession session=new OriginalMainSession(host,NextLocalEngine.engine(host),null)){
+                    return StandaloneBackupImport.preview(zip,owner,()->{
+                        session.bind();
+                        return session.awaitBackupPreview();
+                    });
+                }catch(IOException denied){throw denied;}
+                catch(Exception unavailable){throw new IOException("NEXT_IMPORT_ENGINE_UNAVAILABLE");}
+                finally{NextLocalEngine.releaseConfiguration();}
             }
         }catch(ErrnoException unreadable){
             throw new IOException("NEXT_IMPORT_SEEKABLE_DOCUMENT_REQUIRED");

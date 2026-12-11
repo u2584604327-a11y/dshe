@@ -282,6 +282,8 @@ public final class StandaloneSettingsActivity extends Activity {
             } catch (IOException | RuntimeException denied) {
                 String error = "NEXT_IMPORT_DESTINATION_NOT_EMPTY".equals(denied.getMessage())
                         ? "导入目标必须是空工作区"
+                        : "NEXT_IMPORT_SESSION_REJECTED".equals(denied.getMessage())
+                        ? "会话文件损坏或格式不兼容。当前支持 v138 的 v4 JSONL 和 Zstandard 会话，未写入工作区"
                         : "无法预览备份，请确认文件可读且本地工作区已停止";
                 main.post(() -> reportImport(error));
             }

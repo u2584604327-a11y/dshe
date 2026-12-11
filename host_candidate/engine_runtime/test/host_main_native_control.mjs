@@ -18,6 +18,10 @@ process.dlopen=(module,filename)=>{
 // Runs through the original JSONL plugin with the same authenticated snapshot
 // transport as runCli. The generation comes only from the host test launcher.
 async function exerciseOriginalJsonl(generation) {
+ if(generation===2){
+   if(await fs.promises.readFile('/dsh-workspace/exported.txt','utf8')!=='migration-workspace-canary')fail('E_DSH_IMPORTED_WORKSPACE_BYTES');
+   return;
+ }
  const load=name=>import(pathToFileURL(ROOT+'/node_modules/@deepseek-ai/'+name+'/lib/index.js').href);
  const {Context}=await load('cordis');
  const {apply}=await load('dsh-session-persistence-jsonl');

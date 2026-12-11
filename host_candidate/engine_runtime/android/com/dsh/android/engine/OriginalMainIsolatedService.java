@@ -8,7 +8,7 @@ import java.io.IOException;
 /** One fixed web-main lease in a private isolated process. */
 public final class OriginalMainIsolatedService extends Service {
   static final int WEB_MAIN_HTTP_ACK = 491;
-  static final int FRESH_CONFIG = 1, ACTIVE_CONFIG = 2;
+  static final int FRESH_CONFIG = 1, ACTIVE_CONFIG = 2, BACKUP_PREVIEW = 3;
   private boolean used,stopping,config;private int hostUid;private String session;private long epoch,requestSeq;
   private Messenger host;
   private P50OriginalNodeFixedChild child;
@@ -29,13 +29,15 @@ public final class OriginalMainIsolatedService extends Service {
           if(claimed==null||!claimed.matches("[0-9a-f]{64}")||generation<=0||issued<=0||
               now<issued||now-issued>12000||data.getLong("request_seq")!=1||message.replyTo==null)
             throw new SecurityException("HTTP_TEST_ONE_USE_LEASE");
-          if(data.containsKey("mode")&&((mode!=FRESH_CONFIG&&mode!=ACTIVE_CONFIG)||!P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(getPackageName())))
+          if(data.containsKey("mode")&&((mode!=FRESH_CONFIG&&mode!=ACTIVE_CONFIG&&mode!=BACKUP_PREVIEW)||!P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(getPackageName())))
             throw new SecurityException("WORKER_MODE_REQUIRED");
-          config=mode==FRESH_CONFIG||mode==ACTIVE_CONFIG;
+          config=mode==FRESH_CONFIG||mode==ACTIVE_CONFIG||mode==BACKUP_PREVIEW;
           pipes=WorkerPipes.receive(data.getBundle("process_pipes"),message.sendingUid,hostUid);
           session=claimed;epoch=generation;requestSeq=1;
           host=message.replyTo;
-          child=mode==ACTIVE_CONFIG
+          child=mode==BACKUP_PREVIEW
+              ?P50OriginalNodeFixedChild.nextBackupPreview(OriginalMainIsolatedService.this,host,session,pipes)
+              :mode==ACTIVE_CONFIG
               ?P50OriginalNodeFixedChild.nextActiveDiagnostic(OriginalMainIsolatedService.this,host,session,pipes)
               :config
               ?P50OriginalNodeFixedChild.nextFreshDiagnostic(OriginalMainIsolatedService.this,host,session,pipes)

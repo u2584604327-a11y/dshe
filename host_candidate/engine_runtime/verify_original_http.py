@@ -237,7 +237,7 @@ def main():
         print('HTTP_EOF_WAIT_BEFORE_STDIN_CLOSE_FALSE_DENY=REPRODUCED_COUNTERFACTUAL')
         verify_snapshot_lock_reproduction(work)
         subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.DurableSessionSnapshotTest'],check=True,timeout=25)
-        subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.StandaloneBackupImportTest'],check=True,timeout=15)
+        subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.StandaloneBackupImportTest',node,str(ROOT/'backup_sessions.mjs')],check=True,timeout=15)
         # Main-profile-only extension; approved HTTP/native bootstraps below
         # remain byte-identical. These are real host pipes and durable files,
         # synthetic snapshots, never Android/original-main acceptance.
@@ -319,6 +319,9 @@ def main():
                         str(control),str(module_stream),str(native_home),str(original),str(browser_asset),
                         str(mobile_asset),*(['--long-lifecycle'] if args.long_lifecycle else [])],
                        check=True,timeout=300 if args.long_lifecycle else 90)
+        subprocess.run(['java','-cp',classpath,'com.dsh.android.engine.ImportedHistoryControl',node,
+                        str(control),str(module_stream),str(native_home),str(original),str(browser_asset),
+                        str(mobile_asset),str(ROOT/'backup_sessions.mjs')],check=True,timeout=50)
         # Recompile the byte-identified pre-fix source as an independent legacy
         # control. No original/baseline source or production gate is changed.
         blob=pinned_source_blob('65f69172ee029cb0566a8bf523e4d19d11382ced','LEGACY_STDIN_SOURCE_BLOB')

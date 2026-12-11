@@ -49,7 +49,7 @@ final class StandaloneBackupImport {
         }
     }
 
-    static Prepared preview(ZipFile export, DurableSessionSnapshot owner) throws IOException {
+    static Prepared preview(ZipFile export, DurableSessionSnapshot owner, BackupSessionCodec.Factory factory) throws IOException {
         DurableSessionSnapshot.State initial=owner.read();
         Arrays.fill(initial.bytes,(byte)0);
         if(initial.version!=0)throw new IOException("NEXT_IMPORT_DESTINATION_NOT_EMPTY");
@@ -60,7 +60,7 @@ final class StandaloneBackupImport {
         int sessions=0,workspace=0,excluded=0;
         long bytes=0;
         boolean hasManifest=false;
-        try {
+        try (BackupSessionCodec codec=new BackupSessionCodec(factory)) {
             Enumeration<? extends ZipEntry> entries=export.entries();
             while(entries.hasMoreElements()){
                 ZipEntry entry=entries.nextElement();
@@ -83,16 +83,23 @@ final class StandaloneBackupImport {
                 boolean inWorkspace=name.startsWith(WORKSPACE_ROOT);
                 String relative=session?name.substring(SESSION_ROOT.length()):inWorkspace?name.substring(WORKSPACE_ROOT.length()):"";
                 if(entry.isDirectory()||relative.isEmpty()||reserved(relative)||
-                        (session&&!relative.toLowerCase(Locale.ROOT).endsWith(".jsonl"))){excluded++;continue;}
+                        (session&&!relative.endsWith(".jsonl")&&!relative.endsWith(".jsonl.zstd"))){excluded++;continue;}
                 String destination=(session?"/dsh-home/sessions/":"/dsh-workspace/")+relative;
+                if(session&&!relative.endsWith(".zstd"))destination+=".zstd";
                 directory(snapshot,snapshotPaths,destination.substring(0,destination.lastIndexOf('/')));
                 if(!snapshotPaths.add(fold(destination))||snapshot.size()>=SessionSnapshotCodec.MAX_ENTRIES)
                     throw new IOException("NEXT_IMPORT_DESTINATION_CONFLICT");
                 byte[] data=read(export,entry,(int)Math.min(FILE_LIMIT,SessionSnapshotCodec.MAX_DATA-bytes));
+                if(session){
+                    byte[] source=data;
+                    try{data=codec.normalize(relative,source,(int)Math.min(FILE_LIMIT,SessionSnapshotCodec.MAX_DATA-bytes));}
+                    finally{Arrays.fill(source,(byte)0);}
+                }
                 snapshot.put(destination,data);
                 bytes+=data.length;
                 if(session)sessions++;else workspace++;
             }
+            codec.finish();
             if(!hasManifest||sessions+workspace==0)throw new IOException("NEXT_IMPORT_EMPTY_OR_FORMAT");
             ByteArrayOutputStream encoded=new ByteArrayOutputStream();
             try(DataOutputStream output=new DataOutputStream(encoded)){

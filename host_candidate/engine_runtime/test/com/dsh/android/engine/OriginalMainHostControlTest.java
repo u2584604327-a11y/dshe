@@ -129,7 +129,7 @@ public final class OriginalMainHostControlTest {
    yes(process.failure().equals("NONE/NONE"),"original_main_transport_clean_"+process.failure());
   }
  }
- private static OriginalClientPlugin readPlugin(OriginalClientPlugin.Kind kind,String filename)throws IOException{
+ static OriginalClientPlugin readPlugin(OriginalClientPlugin.Kind kind,String filename)throws IOException{
   byte[] archive=Files.readAllBytes(Paths.get(filename));
   OriginalClientPlugin plugin=OriginalClientPlugin.read(kind,new ByteArrayInputStream(archive));
   archive[0]^=1;
