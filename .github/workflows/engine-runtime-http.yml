@@ -106,11 +106,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12.14'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '17.0.21.1+2'
       - name: Stage independent ARM64 APK and verify disposable signing controls
         shell: bash
         run: |
@@ -119,8 +119,13 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           chmod 700 "$work"
           python -m pip install --no-cache-dir -r host_candidate/requirements.txt
-          sudo apt-get -qq update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y apktool
+          mkdir "$work/bin"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/iBotPeaches/Apktool/releases/download/v2.7.0/apktool_2.7.0.jar -o "$work/apktool.jar"
+          printf '%s  %s\n' c11b5eb518d9ac2ab18e959cbe087499079072b04d567cdcae5ceb447f9a7e7d "$work/apktool.jar" | sha256sum -c
+          printf '%s\n' '#!/bin/sh' 'exec java -jar "$NEXT_APKTOOL" "$@"' > "$work/bin/apktool"
+          chmod 700 "$work/bin/apktool"
+          export NEXT_APKTOOL="$work/apktool.jar" PATH="$work/bin:$PATH" TZ=UTC LC_ALL=C.UTF-8
           gh release download dsh-baseline-v135dsh-baseline-v135 \
             --repo u2584604327-a11y/dshe \
             --pattern DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk --dir "$work"
@@ -160,3 +165,31 @@ jobs:
           unset DSH_NEXT_KEYSTORE_PASSWORD DSH_NEXT_KEYSTORE_B64
           echo STANDALONE_V139_SIGNING_CONTROL=EPHEMERAL_NOT_RELEASE
           echo STANDALONE_V139_ANDROID_INSTALL_AND_UPGRADE=NOT_TESTED
+
+          candidate="$RUNNER_TEMP/dsh-next-candidate"
+          mkdir -m 700 "$candidate"
+          cp "$unsigned" "$candidate/DSH-Next-v139-unsigned.apk"
+          (
+            cd "$candidate"
+            sha256sum DSH-Next-v139-unsigned.apk > SHA256SUMS
+            {
+              printf 'SOURCE_SHA=%s\n' "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+              printf '%s\n' 'PACKAGE=com.dsh.android.next' 'ABI=arm64-v8a' 'VERSION_CODE=139' 'SIGNING=UNSIGNED' 'STANDALONE_V139=BLOCKED'
+              java -version 2>&1
+              python --version
+              apktool --version
+              "$tools/d8" --version
+              sha256sum "$tools/lib/d8.jar" "$ANDROID_HOME/platforms/android-35/android.jar"
+            } > SOURCE.txt
+          )
+      - name: Retain unsigned full application for independent verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DSH-Next-v139-unsigned-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/dsh-next-candidate/DSH-Next-v139-unsigned.apk
+            ${{ runner.temp }}/dsh-next-candidate/SHA256SUMS
+            ${{ runner.temp }}/dsh-next-candidate/SOURCE.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import shutil
+import tarfile
 import tempfile
 import zipfile
 
@@ -78,6 +80,31 @@ def require_package(path, build_tools):
         raise ValueError('STANDALONE_APK_IDENTITY')
 
 
+def canonical_zip(source, output):
+    # An unsigned APK is a ZIP. Preserve Android's stored/deflated decisions
+    # while discarding workstation timestamps, permissions and old padding.
+    with zipfile.ZipFile(source) as src, zipfile.ZipFile(output, 'x') as dst:
+        for member in sorted(src.infolist(), key=lambda item: item.filename):
+            entry = zipfile.ZipInfo(member.filename, (1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = (0o40755 if member.is_dir() else 0o100644) << 16
+            entry.compress_type = member.compress_type
+            with src.open(member) as reader, dst.open(entry, 'w') as writer:
+                shutil.copyfileobj(reader, writer, 1024 * 1024)
+
+
+def original_entry(base):
+    with base.open('assets/engine.bin') as compressed, tarfile.open(fileobj=compressed, mode='r|gz') as archive:
+        for member in archive:
+            if member.name == 'node_modules/@deepseek-ai/dsh/lib/bin.js':
+                if member.isfile() and member.size == 11772:
+                    content = archive.extractfile(member).read()
+                    if hashlib.sha256(content).hexdigest() == '80112efe368efb1a39720c7ada0af00442e5131fb2744edaaff8a3e8bb499e6f':
+                        return content
+                break
+    raise ValueError('STANDALONE_ORIGINAL_ENTRY')
+
+
 def assemble(original, staged, output, build_tools):
     if node_stage.hash_file(original) != node_stage.ORIGINAL_APK_SHA:
         raise ValueError('STANDALONE_V138_SOURCE_HASH')
@@ -98,6 +125,7 @@ def assemble(original, staged, output, build_tools):
         replacements = {'AndroidManifest.xml': manifest, 'classes.dex': compiled.read('classes.dex')}
         extras = {'classes3.dex': (worker / 'dex/classes.dex').read_bytes(),
                   'assets/engine-next-main.mjs': bootstrap,
+                  'assets/next-original-entry.js': original_entry(base),
                   'assets/p50-original-modules.mjs': config_bootstrap}
         if extras.keys() & set(base.namelist()):
             raise ValueError('STANDALONE_APK_ENTRY_COLLISION')
@@ -114,8 +142,11 @@ def assemble(original, staged, output, build_tools):
             node_stage.prepare(original, scratch / 'node')
             node_stage.embed(raw, scratch / 'node')
             embed_native(original, raw)
+            canonical = scratch / 'canonical.apk'
+            canonical_zip(raw, canonical)
+            raw.unlink()
             aligned = scratch / 'aligned.apk'
-            subprocess.run([build_tools / 'zipalign', '-f', '-P', '16', '4', raw, aligned], check=True)
+            subprocess.run([build_tools / 'zipalign', '-f', '-P', '16', '4', canonical, aligned], check=True)
             subprocess.run([build_tools / 'zipalign', '-c', '-P', '16', '4', aligned], check=True)
             verify_payload(original, aligned, replacements)
             with zipfile.ZipFile(aligned) as apk:

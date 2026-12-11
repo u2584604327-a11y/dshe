@@ -236,6 +236,14 @@ public final class P50OriginalNodeFixedChild {
       catch(RemoteException lost){stop(true);}
     }
   }
+  public static File verifiedInstallerNode(File nativeDirectory) throws Exception {
+    File dir = nativeDirectory.getCanonicalFile();
+    File executable = new File(dir, NODE).getCanonicalFile();
+    if (!dir.isDirectory() || !dir.equals(executable.getParentFile()) ||
+        !executable.canExecute() || !NODE_SHA.equals(sha256(executable)))
+      throw new SecurityException("P50_EXACT_NODE_ORIGIN_INVALID");
+    return executable;
+  }
   private static String sha256(File source) throws Exception {
     if(!source.isFile() || !source.canRead() ||
        source.length()<1000 || source.length()>128L*1024*1024)
@@ -293,11 +301,7 @@ public final class P50OriginalNodeFixedChild {
            ==PackageManager.PERMISSION_GRANTED)
         throw new SecurityException("P50_WORKER_HAS_INTERNET_PERMISSION");
       File dir=new File(context.getApplicationInfo().nativeLibraryDir).getCanonicalFile();
-      if(!dir.isDirectory())throw new IOException("P50_NO_INSTALLER_NATIVE_DIR");
-      File executable=new File(dir,NODE).getCanonicalFile();
-      if(!dir.equals(executable.getParentFile())||!executable.canExecute()||
-         !NODE_SHA.equals(sha256(executable)))
-        throw new SecurityException("P50_EXACT_NODE_ORIGIN_INVALID");
+      File executable=verifiedInstallerNode(dir);
 
       JSONObject lock=new JSONObject(loadLock(
           context.getAssets().open("p49-original-node-lock.json")));

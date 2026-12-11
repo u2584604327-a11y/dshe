@@ -2,6 +2,7 @@ package com.dsh.android.engine;
 
 import android.content.Context;
 import android.content.ContextWrapper;
+import com.dsh.android.p50.P50OriginalNodeFixedChild;
 
 import java.io.File;
 import java.io.IOException;
@@ -88,6 +89,16 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             byte[] workspacePatchBytes = generatePatch(type, generator, "writeWorkspacePatch", patch);
             File node = root.resolve("termux/usr/bin/node").toFile();
             File entry = root.resolve("engine").resolve(OriginalWebLaunch.ENTRY).toFile();
+            if (receiver != null) {
+                node = P50OriginalNodeFixedChild.verifiedInstallerNode(new File(application.getApplicationInfo().nativeLibraryDir));
+                try (InputStream input = application.getAssets().open("next-original-entry.js")) {
+                    byte[] bytes = OriginalClientPlugin.readBounded(input, 11772);
+                    if (bytes.length != 11772 || !"80112efe368efb1a39720c7ada0af00442e5131fb2744edaaff8a3e8bb499e6f"
+                            .equals(OriginalClientPlugin.sha(bytes, bytes.length))) throw new IOException("NEXT_ENGINE_ENTRY");
+                    Files.createDirectories(entry.toPath().getParent());
+                    Files.write(entry.toPath(), bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                }
+            }
             Method buildEngineArgs = type.getDeclaredMethod("buildEngineArgs", File.class, File.class,
                     String.class, List.class, Integer.class);
             buildEngineArgs.setAccessible(true);
@@ -145,6 +156,8 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             clearPlugin(dshHome.resolve(kind.entry));
             Files.deleteIfExists(dshHome.resolve(kind.patch));
         }
+        Path entry = root.resolve("engine").resolve(OriginalWebLaunch.ENTRY);
+        for (Path path = entry; !path.equals(root); path = path.getParent()) Files.deleteIfExists(path);
         for (Path path : new Path[]{dshHome.resolve(OriginalWebLaunch.WORKSPACE_PATCH),
                 root.resolve("workspace"), dshHome, home, root}) {
             Files.deleteIfExists(path);
