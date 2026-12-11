@@ -98,6 +98,7 @@ public final class StandaloneSettingsActivity extends Activity {
         stop = button(content, "停止当前工作区", NextLocalEngine::stop);
         button(content, "探测当前 web 引擎", () -> inspectWorkspace(true));
         button(content, "检查当前 web 配置", () -> inspectWorkspace(false));
+        button(content, "授权本次工作区的模型服务", this::configureProvider);
         button(content, "检查默认引擎配置", this::inspectDefaultConfig);
         importBackup = button(content, "选择 v138 备份", () -> {
             try { startActivityForResult(StandaloneBackupDocument.picker(), PICK_BACKUP); }
@@ -138,6 +139,52 @@ public final class StandaloneSettingsActivity extends Activity {
     private void restoreAccount(boolean retry) {
         try { NextPlatformAccount.restore(getApplicationContext(), retry); }
         catch (IOException denied) { if (retry) message("无法验证账户恢复权限"); }
+    }
+
+    private void configureProvider() {
+        final NextLocalEngine.ProviderApproval approval;
+        try { approval=NextLocalEngine.providerApproval(this); }
+        catch(Exception denied) { message("请先启动工作区并等待引擎就绪"); return; }
+        LinearLayout form=new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        android.widget.Spinner protocol=new android.widget.Spinner(this);
+        protocol.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+                NextModelEndpoint.Protocol.values()));
+        form.addView(protocol);
+        android.widget.EditText base=new android.widget.EditText(this);
+        base.setSingleLine(true);
+        base.setHint("HTTPS API 地址");
+        base.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        form.addView(base);
+        android.widget.EditText key=new android.widget.EditText(this);
+        key.setSingleLine(true);
+        key.setSaveEnabled(false);
+        key.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        key.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        key.setHint("该服务专用的 API Key");
+        form.addView(key);
+        android.widget.CheckBox proxy=new android.widget.CheckBox(this);
+        proxy.setText("仅通过 Android 为此服务选择的 HTTP 代理连接");
+        form.addView(proxy);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("授权" + approval.workspace() + "访问模型服务")
+                .setMessage("允许本工作区向以下服务读取目录和发送模型请求。授权随引擎停止失效。"
+                        + "请在原版模型设置中使用相同的协议与 API 地址，API Key 填写公开引用 dsh-next-provider。")
+                .setView(form).setNegativeButton("取消",null).setPositiveButton("授权",null).create();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                NextModelEndpoint endpoint=new NextModelEndpoint(base.getText().toString().trim(),
+                        (NextModelEndpoint.Protocol)protocol.getSelectedItem());
+                approval.grant(endpoint,key.getText().toString(),proxy.isChecked());
+                dialog.dismiss();
+                message("本次工作区已授权，可在模型设置中读取目录或开始对话");
+            } catch(Exception denied) {
+                message("授权失败，请核对地址、专用密钥及当前工作区。更换服务须先重启引擎");
+            }
+        }));
+        dialog.setOnDismissListener(ignored -> key.getText().clear());
+        dialog.show();
     }
 
     private void inspectWorkspace(boolean probe) {

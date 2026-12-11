@@ -451,6 +451,7 @@ final class OriginalMainSession implements AutoCloseable {
   }
   synchronized void revokeEnvironment(){
     environmentRevoked=true;
+    if(launchTransport!=null)launchTransport.revokeProvider();
     if(diagnosticChild!=null){OriginalMainSession child=diagnosticChild;diagnosticChild=null;child.close();}
     if(launchOwner!=null)launchOwner.revokeEnvironment();
   }

@@ -52,10 +52,14 @@ final class AccountModelWire implements AutoCloseable {
                 case 0: route=OriginalAccountModelEgress.Operation.CATALOG; break;
                 case 1: route=OriginalAccountModelEgress.Operation.MESSAGES; break;
                 case 2: route=OriginalAccountModelEgress.Operation.PROFILE; break;
+                case 3: route=OriginalAccountModelEgress.Operation.PROVIDER_MODELS; break;
+                case 4: route=OriginalAccountModelEgress.Operation.PROVIDER_GENERATE; break;
                 default: throw protocol();
             }
-            if ((options & ~OriginalAccountModelEgress.MESSAGE_OPTIONS) != 0 ||
-                    (operation == 1 ? (size <= 0 || size > MAX_UPLOAD) : size != 0 || options != 0)) throw protocol();
+            int allowed=operation==1 ? OriginalAccountModelEgress.MESSAGE_OPTIONS :
+                    operation==4 ? NextModelEndpoint.BETA_MASK : 0;
+            if ((options & ~allowed) != 0 ||
+                    (operation == 1 || route.provider() ? (size <= 0 || size > MAX_UPLOAD) : size != 0)) throw protocol();
             lastId = id;
             retiredUploads.remove(route);
             if (!authorized.test(route)) {

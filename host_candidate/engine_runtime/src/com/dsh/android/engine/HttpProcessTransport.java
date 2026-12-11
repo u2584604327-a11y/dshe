@@ -69,6 +69,23 @@ final class HttpProcessTransport extends Process implements Closeable {
   private volatile InputStream verifiedMainOutput;
   private OriginalAccountModelEgress accountModelEgress;
   private boolean accountModelEgressInstalled;
+  private OriginalAccountModelEgress providerEgress;
+  private boolean providerInstalled;
+
+  synchronized void authorizeProvider(OriginalWebLaunch owner,NextModelEndpoint service,
+      OriginalAccountModelEgress.Credential credential,boolean systemProxy)throws IOException{
+    if(owner==null||owner!=launchOwner||owner.probeOnly()||providerInstalled||service==null||
+        !hasCurrentReadyProof()||stopping.get()||closed.get()||!child.isAlive())
+      throw new IOException("MODEL_PROVIDER_SCOPE");
+    providerEgress=new OriginalAccountModelEgress(owner,ownerEpoch,credential,service,systemProxy ?
+        OriginalAccountModelEgress::connectViaSystemHttpProxy : OriginalAccountModelEgress::connectPublicTls);
+    providerInstalled=true;
+  }
+  void revokeProvider(){
+    OriginalAccountModelEgress active;
+    synchronized(this){active=providerEgress;providerEgress=null;}
+    if(active!=null)active.close();
+  }
   private final AccountModelWire modelWire=new AccountModelWire(this::openAccountModelRequest,this::send,
       this::hasAccountModelGrant);
   private static final class Frame {
@@ -213,12 +230,13 @@ final class HttpProcessTransport extends Process implements Closeable {
   synchronized OriginalAccountModelEgress.Exchange openAccountModelRequest(
       OriginalAccountModelEgress.Operation operation,int options,byte[] json)throws IOException {
     if(!hasAccountModelGrant(operation))throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
-    return accountModelEgress.begin(launchOwner,ownerEpoch,operation,options,json);
+    return (operation.provider()?providerEgress:accountModelEgress).begin(launchOwner,ownerEpoch,operation,options,json);
   }
   private synchronized boolean hasAccountModelGrant(OriginalAccountModelEgress.Operation operation){
     // The original account service can ask for the already verified local profile during startup.
     // Only the real Ready proof admits upstream HTTP requests.
-    return accountModelEgress!=null&&accountModelEgress.isFor(launchOwner,ownerEpoch)&&
+    OriginalAccountModelEgress selected=operation.provider()?providerEgress:accountModelEgress;
+    return selected!=null&&selected.isFor(launchOwner,ownerEpoch)&&
         !stopping.get()&&!closed.get()&&child.isAlive()&&
         (operation==OriginalAccountModelEgress.Operation.PROFILE||hasCurrentReadyProof());
   }
@@ -566,6 +584,7 @@ final class HttpProcessTransport extends Process implements Closeable {
       egress=accountModelEgress;accountModelEgress=null;
     }
     if(egress!=null)egress.close();
+    revokeProvider();
     modelWire.close();
   }
   private void stopListener(){

@@ -1,4 +1,4 @@
-// Kept inside the authenticated profile transport. No URL or auth header is sent to Android.
+// The authenticated pipe carries route IDs. Custom requests also carry a URL for exact comparison with the native grant.
 function createAccountModelWire(sendFrame) {
   const BEGIN=29, UPLOAD=30, COMMIT=31, CANCEL=32, PULL=33;
   const HEADERS=34, BODY=35, END=36, ERROR=37, UPLOAD_READY=38;
@@ -168,4 +168,41 @@ function scopeOriginalPlatformGrant(provider,key,transport) {
     current=false;
     await transport.accountSignOut();
   };
+}
+
+// The reference is deliberately public. Only a separate native grant for this
+// generation and exact endpoint permits an upstream request and selects a key.
+function customModelFetch(wire,input,options) {
+  const request=input instanceof Request?input:null;
+  const headers=new Headers(options?.headers??request?.headers);
+  if(headers.get('authorization')!=='Bearer dsh-next-provider' && headers.get('x-api-key')!=='dsh-next-provider')
+    return null;
+  return (async()=>{
+    const url=new URL(request?.url??input);
+    const method=(options?.method??request?.method??'GET').toUpperCase();
+    if(url.protocol!=='https:' || url.username || url.password || url.hash ||
+       !['GET','POST'].includes(method)) throw new Error('MODEL_PROVIDER_SCOPE');
+    // v138 clients send stringified JSON. Do not buffer an arbitrary Request stream.
+    const body=options?.body;
+    if((method==='POST' && typeof body!=='string') || (method==='GET' && (body!=null||request?.body)))
+      throw new Error('MODEL_REQUEST_BOUND');
+    const prefix=url.href+'\0';
+    if(prefix.length>1200 || Buffer.byteLength(prefix)+Buffer.byteLength(body??'')>8388608)
+      throw new Error('MODEL_REQUEST_BOUND');
+    let flags=0;
+    const features=headers.get('anthropic-beta');
+    if(features){
+      const supported=['fine-grained-tool-streaming-2025-05-14','interleaved-thinking-2025-05-14',
+        'server-side-fallback-2026-07-01','mid-conversation-output-config-2026-07-01',
+        'thinking-binding-controls-2026-08-01','inline-tools-2026-09-15'];
+      for(const feature of features.split(',')){
+        const index=supported.indexOf(feature.trim());
+        if(index<0)throw new Error('MODEL_REQUEST_OPTIONS');
+        flags|=1<<index;
+      }
+    }
+    const framed=Buffer.from(prefix+(body??''));
+    try{return await wire.request(method==='GET'?3:4,flags,framed,options?.signal??request?.signal);}
+    finally{framed.fill(0);}
+  })();
 }

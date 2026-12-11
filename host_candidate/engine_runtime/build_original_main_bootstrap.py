@@ -79,7 +79,8 @@ def build(apk, *, model=False):
   globalThis.fetch=function(input,options){
     if(options?.headers && new Headers(options.headers).get('x-dsh-auth-token')==='dsh-host-grant-reference')
       return mainTransport.accountFetch(input,options);
-    return Reflect.apply(originalFetch,this,arguments);
+    const custom=mainTransport.customFetch(input,options);
+    return custom??Reflect.apply(originalFetch,this,arguments);
   };
   const snapshot=await mainTransport.filesystem.ready;''')
         entry=once(entry,'  const initialize=LocalCredentialProvider.prototype[Service.init];',

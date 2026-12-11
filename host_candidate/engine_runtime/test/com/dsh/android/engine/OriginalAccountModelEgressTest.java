@@ -67,7 +67,7 @@ public final class OriginalAccountModelEgressTest {
         return bytes.toString("US-ASCII");
     }
 
-    private static String request(SSLSocket socket) throws Exception {
+    private static String request(Socket socket) throws Exception {
         ByteArrayOutputStream received = new ByteArrayOutputStream();
         InputStream input = socket.getInputStream();
         int tail = 0;
@@ -111,6 +111,61 @@ public final class OriginalAccountModelEgressTest {
     private static OriginalAccountModelEgress.Exchange begin(OriginalAccountModelEgress egress,
             OriginalAccountModelEgress.Operation operation, byte[] body) throws IOException {
         return egress.begin(OWNER, GENERATION, operation, body);
+    }
+
+    private static void providerControls(SSLContext tls,ExecutorService tasks) throws Exception {
+        String base="https://provider.example/gateway";
+        for(String invalid:new String[]{"http://provider.example","https://127.0.0.1",
+                "https://user@provider.example/api","https://provider.example/a/../b","https://provider.example/v1?q=key"})
+            denied("MODEL_PROVIDER_SCOPE",()->new NextModelEndpoint(invalid,NextModelEndpoint.Protocol.OPENAI_COMPLETIONS));
+        for(NextModelEndpoint.Protocol protocol:NextModelEndpoint.Protocol.values()){
+            NextModelEndpoint endpoint=new NextModelEndpoint(base,protocol);
+            boolean anthropic=protocol==NextModelEndpoint.Protocol.ANTHROPIC_MESSAGES;
+            for(boolean catalog:new boolean[]{true,false}){
+                OriginalAccountModelEgress.Operation route=catalog?OriginalAccountModelEgress.Operation.PROVIDER_MODELS:
+                        OriginalAccountModelEgress.Operation.PROVIDER_GENERATE;
+                String target=catalog?endpoint.catalog:endpoint.generate;
+                String post=catalog?"":"{}";
+                byte[] packet=("https://provider.example"+target+"\0"+post).getBytes(StandardCharsets.US_ASCII);
+                withTls(tls,tasks,socket->{
+                    String headers=request(socket);
+                    yes(headers.startsWith((catalog?"GET ":"POST ")+target+" HTTP/1.1\r\nHost: provider.example\r\n"),
+                            "configured_endpoint_path");
+                    yes(headers.contains((anthropic?"x-api-key: ":"Authorization: Bearer ")+"provider-fixture\r\n")&&
+                            !headers.contains("x-dsh-auth-token")&&headers.contains("anthropic-beta: inline-tools-2026-09-15")==(!catalog&&anthropic),
+                            "provider_headers_separate");
+                    if(!catalog) yes(take(socket.getInputStream(),2).equals(post),"provider_body");
+                    write(socket,"HTTP/1.1 200 OK\r\nContent-Type: "+(catalog?"application/json":"text/event-stream")+
+                            "\r\nContent-Length: 2\r\n\r\nok");
+                }, connector->()->{
+                    try(OriginalAccountModelEgress grant=new OriginalAccountModelEgress(OWNER,GENERATION,
+                            ()->"provider-fixture",endpoint,connector)){
+                        denied("MODEL_PROVIDER_SCOPE",()->begin(grant,OriginalAccountModelEgress.Operation.PROFILE,EMPTY));
+                        denied("MODEL_PROVIDER_SCOPE",()->begin(grant,route,
+                                ("https://other.example"+target+"\0"+post).getBytes(StandardCharsets.US_ASCII)));
+                        try(OriginalAccountModelEgress.Exchange exchange=grant.begin(OWNER,GENERATION,route,
+                                !catalog&&anthropic?32:0,packet)){
+                            yes("ok".equals(take(exchange.start().body,2)),"provider_tls_response");
+                        }
+                    }
+                });
+            }
+        }
+        try(java.net.ServerSocket listener=new java.net.ServerSocket(0,1,InetAddress.getLoopbackAddress())){
+            Future<?> proxy=tasks.submit(()->{
+                try(Socket peer=listener.accept()){
+                    yes(request(peer).equals("CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n"),
+                            "proxy_sees_only_checked_numeric_authority");
+                    write(peer,"HTTP/1.1 200 Connection established\r\n\r\n");
+                }
+                return null;
+            });
+            try(Socket raw=new Socket(InetAddress.getLoopbackAddress(),listener.getLocalPort())){
+                denied("MODEL_PUBLIC_ENDPOINT_REQUIRED",()->OriginalAccountModelEgress.tunnel(raw,InetAddress.getLoopbackAddress(),443));
+                OriginalAccountModelEgress.tunnel(raw,InetAddress.getByName("1.1.1.1"),443);
+            }
+            proxy.get(4,TimeUnit.SECONDS);
+        }
     }
 
     private static void expiredUploads() throws Exception {
@@ -253,6 +308,7 @@ public final class OriginalAccountModelEgressTest {
 
         ExecutorService tasks = Executors.newCachedThreadPool();
         try {
+            providerControls(tls,tasks);
             AtomicInteger revoked = new AtomicInteger();
             OriginalAccountModelEgress.Credential authorized = new OriginalAccountModelEgress.Credential() {
                 @Override public String currentToken() throws IOException {

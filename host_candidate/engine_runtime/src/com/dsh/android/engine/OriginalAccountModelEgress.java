@@ -46,7 +46,11 @@ final class OriginalAccountModelEgress implements AutoCloseable {
     enum Operation {
         CATALOG("GET", "/models", "application/json"),
         MESSAGES("POST", "/anthropic/v1/messages", "text/event-stream"),
-        PROFILE("GET", "/auth-api/v0/users/current", "application/json");
+        PROFILE("GET", "/auth-api/v0/users/current", "application/json"),
+        PROVIDER_MODELS("GET", null, "application/json"),
+        PROVIDER_GENERATE("POST", null, "application/json, text/event-stream");
+
+        boolean provider() { return this==PROVIDER_MODELS || this==PROVIDER_GENERATE; }
 
         final String method, path, accept;
         Operation(String method, String path, String accept) {
@@ -76,6 +80,7 @@ final class OriginalAccountModelEgress implements AutoCloseable {
     private final Credential credential;
     private final byte[] approvedToken;
     private final Connector connector;
+    private final NextModelEndpoint endpoint;
     private final Set<Exchange> active = new HashSet<>();
     private long windowStart = System.nanoTime();
     private int admitted;
@@ -87,6 +92,12 @@ final class OriginalAccountModelEgress implements AutoCloseable {
 
     OriginalAccountModelEgress(Object owner, long generation, Credential credential, Connector connector)
             throws IOException {
+        this(owner,generation,credential,null,connector);
+    }
+
+    OriginalAccountModelEgress(Object owner,long generation,Credential credential,NextModelEndpoint endpoint,
+            Connector connector) throws IOException {
+        this.endpoint=endpoint;
         if (owner == null || generation <= 0 || credential == null || connector == null)
             throw new IllegalArgumentException("MODEL_SCOPE_REQUIRED");
         this.owner = owner;
@@ -104,9 +115,14 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             throws IOException {
         if (!isFor(exactOwner, exactGeneration))
             throw new IOException("MODEL_SCOPE_REVOKED_OR_FOREIGN");
-        if (operation == null || json == null || (options & ~MESSAGE_OPTIONS) != 0 ||
-                (operation != Operation.MESSAGES && (json.length > 0 || options != 0))
-                || (operation == Operation.MESSAGES && (json.length == 0 || json.length > MAX_REQUEST)))
+        if (operation==null || operation.provider()!=(endpoint!=null)) throw new IOException("MODEL_PROVIDER_SCOPE");
+        int allowed=0;
+        if (operation==Operation.MESSAGES) allowed=MESSAGE_OPTIONS;
+        if (operation==Operation.PROVIDER_GENERATE && endpoint.protocol==NextModelEndpoint.Protocol.ANTHROPIC_MESSAGES)
+            allowed=NextModelEndpoint.BETA_MASK;
+        if (json==null || json.length>MAX_REQUEST || (options & ~allowed)!=0 ||
+                (operation==Operation.MESSAGES && json.length==0) ||
+                (!operation.provider() && operation!=Operation.MESSAGES && json.length!=0))
             throw new IOException("MODEL_REQUEST_BOUND");
         long now = System.nanoTime();
         if (now - windowStart >= RATE_WINDOW) {
@@ -115,7 +131,7 @@ final class OriginalAccountModelEgress implements AutoCloseable {
         }
         if (admitted >= 24 || active.stream().anyMatch(exchange -> exchange.operation == operation))
             throw new IOException("MODEL_RATE_LIMIT");
-        Exchange result = new Exchange(operation, options, json.clone());
+        Exchange result = new Exchange(operation, options, endpoint==null ? json.clone() : endpoint.requestBody(operation,json));
         active.add(result);
         admitted++;
         return result;
@@ -190,17 +206,24 @@ final class OriginalAccountModelEgress implements AutoCloseable {
                 String token = requireToken();
                 requireAlive();
                 OutputStream output = channel.getOutputStream();
-                String headers = operation.method + " " + operation.path + " HTTP/1.1\r\nHost: " + HOST
+                String path = endpoint==null ? operation.path :
+                        (operation==Operation.PROVIDER_MODELS ? endpoint.catalog : endpoint.generate);
+                boolean anthropic = endpoint!=null && endpoint.protocol==NextModelEndpoint.Protocol.ANTHROPIC_MESSAGES;
+                String headers = operation.method + " " + path + " HTTP/1.1\r\nHost: " + (endpoint==null ? HOST : endpoint.authority)
                         + "\r\nAccept: " + operation.accept + "\r\nAccept-Encoding: identity\r\nConnection: close"
-                        + "\r\nx-dsh-auth-token: ";
+                        + (endpoint==null ? "\r\nx-dsh-auth-token: " : anthropic ? "\r\nx-api-key: " : "\r\nAuthorization: Bearer ");
                 output.write(headers.getBytes(StandardCharsets.US_ASCII));
                 byte[] auth = token.getBytes(StandardCharsets.US_ASCII);
                 try { output.write(auth); } finally { Arrays.fill(auth, (byte) 0); }
                 headers = operation == Operation.MESSAGES ? "\r\nContent-Type: application/json"
                         + "\r\nanthropic-version: 2023-06-01\r\nContent-Length: " + body.length : "";
-                if ((options & TOOL_CHANGES) != 0)
+                if (anthropic && options!=0) headers += "\r\nanthropic-beta: " + endpoint.betaHeader(options);
+                if (anthropic) headers += "\r\nanthropic-version: 2023-06-01";
+                if (operation==Operation.PROVIDER_GENERATE)
+                    headers += "\r\nContent-Type: application/json\r\nContent-Length: " + body.length;
+                if (operation==Operation.MESSAGES && (options & TOOL_CHANGES) != 0)
                     headers += "\r\nanthropic-beta: mid-conversation-tool-changes-2026-07-01";
-                if ((options & COMPACTION) != 0) headers += "\r\nx-deepseek-harness-compact: 1";
+                if (operation==Operation.MESSAGES && (options & COMPACTION) != 0) headers += "\r\nx-deepseek-harness-compact: 1";
                 output.write((headers + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                 output.write(body);
                 output.flush();
@@ -243,6 +266,7 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             if (!status.matches("HTTP/1\\.[01] [2-5][0-9]{2}( .*)?")) throw badResponse();
             int code = Integer.parseInt(status.substring(9, 12));
             if (code == 401) {
+                if (endpoint!=null) throw new ModelFailure("MODEL_PROVIDER_UNAUTHORIZED");
                 credential.rejected();
                 throw new ModelFailure("MODEL_ACCOUNT_EXPIRED");
             }
@@ -261,10 +285,23 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             }
             String contentType = headers.get("content-type");
             if (code >= 200 && code < 300 && (contentType == null
-                    || !operation.accept.equalsIgnoreCase(contentType.split(";", 2)[0].trim())))
+                    || !accepts(contentType.split(";", 2)[0].trim())))
                 throw badResponse();
             return new Response(code, contentType, headers.get("retry-after"),
                     headers.getOrDefault("request-id", headers.getOrDefault("x-request-id", headers.get("x-deepseek-request-id"))), this);
+        }
+
+        private boolean accepts(String mime) {
+            if (operation==Operation.PROVIDER_GENERATE)
+                return "application/json".equalsIgnoreCase(mime) || "text/event-stream".equalsIgnoreCase(mime);
+            return operation.accept.equalsIgnoreCase(mime);
+        }
+
+        private String hostname() { return endpoint==null ? HOST : endpoint.host; }
+        private int port() { return endpoint==null ? 443 : endpoint.port; }
+        private java.net.URI targetUri() {
+            return java.net.URI.create("https://"+endpoint.authority+
+                    (operation==Operation.PROVIDER_MODELS ? endpoint.catalog : endpoint.generate));
         }
 
         @Override public int read() throws IOException {
@@ -433,20 +470,62 @@ final class OriginalAccountModelEgress implements AutoCloseable {
         throw badResponse();
     }
 
-    private static Socket connectPublicTls(Exchange exchange) throws IOException {
+    static Socket connectPublicTls(Exchange exchange) throws IOException {
         // Connect by this checked address, with HOST as TLS SNI and HTTPS
         // verification name. There is no proxy, redirect, or second DNS lookup.
-        return authenticateTls(exchange, connectPublicAddress(exchange, InetAddress.getAllByName(HOST)),
+        return authenticateTls(exchange, connectPublicAddress(exchange, InetAddress.getAllByName(exchange.hostname())),
                 (SSLSocketFactory) SSLSocketFactory.getDefault());
+    }
+
+    /** Resolve the model host locally and CONNECT to a checked numeric address.
+     * The system HTTP proxy gets neither the provider key nor the request body. */
+    static Socket connectViaSystemHttpProxy(Exchange exchange) throws IOException {
+        java.net.ProxySelector selector=java.net.ProxySelector.getDefault();
+        if(selector==null) throw new ModelFailure("MODEL_HTTP_PROXY_REQUIRED");
+        java.net.URI uri=exchange.targetUri();
+        java.util.List<java.net.Proxy> proxies=selector.select(uri);
+        if(proxies==null || proxies.isEmpty()) throw new ModelFailure("MODEL_HTTP_PROXY_REQUIRED");
+        java.net.Proxy proxy=proxies.get(0);
+        if(proxy==null || proxy.type()!=java.net.Proxy.Type.HTTP || !(proxy.address() instanceof InetSocketAddress))
+            throw new ModelFailure("MODEL_HTTP_PROXY_REQUIRED");
+        InetSocketAddress peer=(InetSocketAddress)proxy.address();
+        InetSocketAddress destination=new InetSocketAddress(peer.getHostString(),peer.getPort());
+        for(InetAddress address:InetAddress.getAllByName(exchange.hostname())){
+            if(!publicAddress(address)) continue;
+            Socket raw=new Socket(java.net.Proxy.NO_PROXY);
+            exchange.ownConnection(raw);
+            raw.connect(destination,3000);
+            raw.setSoTimeout(5000);
+            tunnel(raw,address,exchange.port());
+            return authenticateTls(exchange,raw,(SSLSocketFactory)SSLSocketFactory.getDefault());
+        }
+        throw new ModelFailure("MODEL_PUBLIC_ENDPOINT_REQUIRED");
+    }
+
+    static void tunnel(Socket socket,InetAddress target,int port)throws IOException {
+        if(!publicAddress(target) || port<1 || port>65535) throw new ModelFailure("MODEL_PUBLIC_ENDPOINT_REQUIRED");
+        String host=target.getHostAddress();
+        String authority=(host.contains(":") ? "["+host+"]" : host)+":"+port;
+        OutputStream output=socket.getOutputStream();
+        output.write(("CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII));
+        output.flush();
+        InputStream in=socket.getInputStream();
+        String line=readLine(in,2048);
+        if(!line.matches("HTTP/1\\.[01] 200( .*)?")) throw new ModelFailure("MODEL_HTTP_PROXY_DENIED");
+        Map<String,String> headers=readHeaders(in);
+        if(headers.containsKey("transfer-encoding") ||
+                (headers.containsKey("content-length") && !"0".equals(headers.get("content-length"))))
+            throw new ModelFailure("MODEL_HTTP_PROXY_DENIED");
     }
 
     static Socket authenticateTls(Exchange exchange, Socket raw, SSLSocketFactory factory) throws IOException {
         raw.setSoTimeout(10000);
-        SSLSocket tls = (SSLSocket) factory.createSocket(raw, HOST, raw.getPort(), true);
+        SSLSocket tls = (SSLSocket) factory.createSocket(raw, exchange.hostname(), raw.getPort(), true);
         exchange.ownSocket(tls);
         SSLParameters parameters = tls.getSSLParameters();
         parameters.setEndpointIdentificationAlgorithm("HTTPS");
-        parameters.setServerNames(Collections.singletonList(new SNIHostName(HOST)));
+        parameters.setServerNames(Collections.singletonList(new SNIHostName(exchange.hostname())));
         parameters.setProtocols(Arrays.stream(tls.getSupportedProtocols()).filter(protocol ->
                 "TLSv1.2".equals(protocol) || "TLSv1.3".equals(protocol)).toArray(String[]::new));
         tls.setSSLParameters(parameters);
@@ -462,7 +541,7 @@ final class OriginalAccountModelEgress implements AutoCloseable {
             Socket raw = new Socket(java.net.Proxy.NO_PROXY);
             exchange.ownConnection(raw);
             try {
-                raw.connect(new InetSocketAddress(address, 443), 2000);
+                raw.connect(new InetSocketAddress(address, exchange.port()), 2000);
                 return raw;
             } catch (IOException failure) {
                 raw.close();

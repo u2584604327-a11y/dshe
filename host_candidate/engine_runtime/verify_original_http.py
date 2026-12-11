@@ -198,8 +198,13 @@ def main():
         subprocess.run(['keytool', '-genkeypair', '-alias', 'local-model-transport-fixture', '-keyalg', 'RSA',
                         '-validity', '1', '-storetype', 'PKCS12', '-keystore', str(tls_fixture),
                         '-storepass', 'disposable-egress-fixture', '-keypass', 'disposable-egress-fixture',
-                        '-dname', 'CN=local model transport fixture', '-ext', 'SAN=dns:api.deepseek.com',
+                        '-dname', 'CN=local model transport fixture', '-ext', 'SAN=dns:api.deepseek.com,dns:provider.example',
                         '-noprompt'], check=True, capture_output=True, timeout=15)
+        custom_clients=work/'original-provider-clients.mjs'
+        custom_clients.write_text((ROOT/'account_model_wire.mjs').read_text()+'\n'+
+                                  (ROOT/'test/custom_provider_clients.mjs').read_text())
+        subprocess.run([node,'--permission','--allow-fs-read='+str(work),str(custom_clients),str(original)],
+                       check=True,timeout=15)
         model_peer=work/'model-wire-peer.mjs'
         model_peer.write_text((ROOT/'account_model_wire.mjs').read_text()+'\n'+
                               (ROOT/'test/account_model_wire_peer.mjs').read_text())

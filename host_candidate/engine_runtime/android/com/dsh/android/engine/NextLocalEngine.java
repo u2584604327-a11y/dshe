@@ -178,6 +178,42 @@ final class NextLocalEngine {
         return new NextWorkspaceDiagnostic(app,active.launch,active.session);
     }
 
+    static final class ProviderApproval {
+        private final Generation generation;
+        private ProviderApproval(Generation generation) { this.generation=generation; }
+        String workspace() { return generation.label; }
+
+        void grant(NextModelEndpoint endpoint, String key, boolean systemProxy) throws Exception {
+            synchronized(NextLocalEngine.class) {
+                if (liveProviderOwner(generation.app)!=generation || key==null ||
+                        !key.matches("[!-~]{1,8192}") || key.startsWith("dsh-host-") ||
+                        key.equals("dsh-next-provider") ||
+                        (generation.account!=null && key.equals(generation.account.currentToken())))
+                    throw new IOException("MODEL_PROVIDER_SCOPE");
+                generation.session.ownedTransport().authorizeProvider(generation.launch.plan,endpoint,()->{
+                    // Stop closes the transport immediately. Checking the exact account also
+                    // covers the interval between platform invalidation and child disposal.
+                    if (generation.stopping || (generation.account!=null &&
+                            NextPlatformAccount.selected(generation.app)!=generation.account))
+                        throw new IOException("MODEL_PROVIDER_SCOPE");
+                    return key;
+                },systemProxy);
+            }
+        }
+    }
+
+    static synchronized ProviderApproval providerApproval(Context context) throws Exception {
+        return new ProviderApproval(liveProviderOwner(requireHost(context)));
+    }
+
+    private static Generation liveProviderOwner(Context app) throws Exception {
+        if (active==null || active.app!=app || !active.ready || active.stopping || active.launch==null)
+            throw new IOException("MODEL_PROVIDER_SCOPE");
+        if (active.account!=null) active.account.currentToken();
+        active.verifyReady(active.launch.engine,active.session.ownedTransport());
+        return active;
+    }
+
     private static final class Generation {
         OriginalAndroidWebLaunch launch;
         final Context app;

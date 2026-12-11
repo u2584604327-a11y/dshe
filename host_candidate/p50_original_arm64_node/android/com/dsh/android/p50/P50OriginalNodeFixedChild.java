@@ -530,6 +530,6 @@ public final class P50OriginalNodeFixedChild {
   private static final String HTTP_BOOTSTRAP_SHA="c78ea5b631d5716d9cf3aa324613637f5a88919f0744058b382f4b8e503f30b1";
   private static final String MAIN_TEST_BOOTSTRAP_SHA="c25e4f8be63a7bc1a6b8d5ee114a6e81c5362febba3ab4c9387909b92cdafde3";
   private static final String ACTIVE_CONFIG_SHA="2f09566b990fe9169f1362e0c2d8860569c2645c033b2e28a9dd4be1bd87448a";
-  private static final String STANDALONE_BOOTSTRAP_SHA="ee3fad8747d48587b6d81cb77f217d808f6fdcf5ef3524e786b79bb240733318";
+  private static final String STANDALONE_BOOTSTRAP_SHA="2929be9ab7a19976a5e3c658ded80c03e62ee8d6d328c9b1218cc4b27b5c008f";
   private static final String MODULE_BOOTSTRAP_SHA="bc0c4c874e617016de0bd909c7c665795a7d6ff728e8245677f4e71074bbf140";
 }
