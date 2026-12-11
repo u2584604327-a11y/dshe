@@ -47,8 +47,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -B host_candidate/engine_runtime/assemble_standalone.py release-certificate
           python3 -m pip install --no-cache-dir -r host_candidate/requirements.txt
-          sudo apt-get -qq update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y apktool
           work=$(mktemp -d "$RUNNER_TEMP/next-source.XXXXXX")
           trap 'rm -rf "$work"' EXIT
           gh release download dsh-baseline-v135dsh-baseline-v135 --repo "$GITHUB_REPOSITORY" \

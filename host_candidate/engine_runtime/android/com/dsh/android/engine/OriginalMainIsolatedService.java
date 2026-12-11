@@ -54,6 +54,11 @@ public final class OriginalMainIsolatedService extends Service {
           receipt.putString("session",session);
           receipt.putLong("epoch",epoch);
           receipt.putLong("request_seq",requestSeq);
+          if(P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(getPackageName())){
+            byte[] environment=child.liveNextEnvironment();
+            if(environment==null){stopChild();return;}
+            receipt.putByteArray("launch_env_sha256",environment);
+          }
           Message ack=Message.obtain(null,WEB_MAIN_HTTP_ACK);
           ack.setData(receipt);
           try{host.send(ack);}catch(RemoteException lost){stopChild();}

@@ -68,6 +68,48 @@ public final class P50OriginalNodeFixedChild {
   private boolean freshConfig,httpServices,webMainTest;
   private boolean standaloneMain,nextDiagnostic;
   private volatile MainStartupDeadline mainStartup;
+  private volatile byte[] launchedEnvironment;
+
+  /** Compare a Next launch to the exact builder used for the live isolated process. */
+  public static byte[] environmentDigest(Map<String,String> values) {
+    try {
+      MessageDigest digest=MessageDigest.getInstance("SHA-256");
+      for(Map.Entry<String,String> entry:new java.util.TreeMap<>(values).entrySet()){
+        digest.update(entry.getKey().getBytes(StandardCharsets.UTF_8));
+        digest.update((byte)0);
+        digest.update(entry.getValue().getBytes(StandardCharsets.UTF_8));
+        digest.update((byte)0);
+      }
+      return digest.digest();
+    }catch(java.security.NoSuchAlgorithmException unsupported){throw new AssertionError(unsupported);}
+  }
+  public synchronized byte[] liveNextEnvironment() {
+    java.lang.Process process=child;
+    byte[] snapshot=launchedEnvironment;
+    return standaloneMain&&!aborted&&process!=null&&process.isAlive()&&snapshot!=null?snapshot.clone():null;
+  }
+
+  /** The host computes its expectation from the same installed, signed APK. */
+  public static Map<String,String> expectedNextEnvironment(Context app) throws Exception {
+    File dir=new File(app.getApplicationInfo().nativeLibraryDir).getCanonicalFile();
+    JSONArray aliases=new JSONObject(loadLock(app.getAssets().open("p49-original-node-lock.json"))).getJSONArray("preload");
+    if(aliases.length()!=6)throw new IOException("NEXT_PRELOAD_COUNT");
+    java.util.List<String> preload=new java.util.ArrayList<>();
+    for(int i=0;i<aliases.length();i++){
+      String alias=aliases.getString(i);
+      if(!safeAlias(alias))throw new IOException("NEXT_PRELOAD_ALIAS");
+      preload.add(new File(dir,alias).getAbsolutePath());
+    }
+    Map<String,String> values=new java.util.HashMap<>();
+    values.put("PATH","/system/bin");
+    values.put("HOME","/dsh-home");
+    values.put("DSH_HOME","/dsh-home");
+    values.put("DSH_ORIGINAL_CONFIG_MODE","default");
+    values.put("NODE_OPTIONS","--max-old-space-size=1024");
+    values.put("LD_LIBRARY_PATH",dir.getAbsolutePath());
+    values.put("LD_PRELOAD",String.join(":",preload));
+    return java.util.Collections.unmodifiableMap(values);
+  }
 
   // Fixed supervisor diagnostics, never authority, paths or exception text.
   public static String failureStageName(int stage) {
@@ -369,6 +411,7 @@ public final class P50OriginalNodeFixedChild {
       env.put("LD_PRELOAD",preloadsEnv.toString());
       failureStage=3;
       node=pb.start(); child=node;
+      if(standaloneMain)launchedEnvironment=environmentDigest(env);
       if(aborted){node.destroyForcibly();throw new IOException("P50_CANCELLED");}
       if(modulePipes!=null){
         failureStage=4;

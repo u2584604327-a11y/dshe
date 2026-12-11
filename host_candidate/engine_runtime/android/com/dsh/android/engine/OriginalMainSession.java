@@ -38,6 +38,7 @@ final class OriginalMainSession implements AutoCloseable {
   private volatile P37RemoteProcess process;
   private HttpProcessTransport launchTransport;
   private OriginalAndroidWebLaunch launchOwner;
+  private boolean environmentRevoked;
   private volatile P50OriginalEngineConfig configOwner;
   private P184ChildStartReceipt configReceipt;
   private OriginalAndroidWebLaunch accountModelOwner;
@@ -67,6 +68,7 @@ final class OriginalMainSession implements AutoCloseable {
           return;
         }
         if(result==P68AndroidBinderIntake.Result.EXIT){
+          revokeEnvironment();
           P37RemoteProcess exact=process;
           if(exact!=null&&exact.terminalReason()==P37RemoteProcess.TerminalReason.REMOTE_EXIT){
             observedChildExit=Integer.toString(exact.exitValue());
@@ -393,9 +395,15 @@ final class OriginalMainSession implements AutoCloseable {
         ||message.sendingUid!=intake.isolatedUid()
         ||!process.matchesBoundIdentity(message.sendingUid,session))return;
     Bundle receipt=message.getData();
-    if(receipt.size()!=3||!session.equals(receipt.getString("session"))
+    boolean next=launchOwner!=null&&launchOwner.nextWorkspace;
+    if(receipt.size()!=(next?4:3)||!session.equals(receipt.getString("session"))
         ||epoch!=receipt.getLong("epoch")
         ||pendingHttpSequence!=receipt.getLong("request_seq"))return;
+    if(next){
+      if(environmentRevoked)return;
+      try{launchOwner.bindEnvironment(receipt.getByteArray("launch_env_sha256"));}
+      catch(IOException denied){httpAcknowledged.completeExceptionally(denied);return;}
+    }
     pendingHttpSequence=0;
     httpAcknowledged.complete(null);
   }
@@ -412,7 +420,12 @@ final class OriginalMainSession implements AutoCloseable {
     try{httpAcknowledged.get(5,TimeUnit.SECONDS);}
     catch(ExecutionException|TimeoutException denied){throw new IOException("MAIN_OWNER_READY_ACK_UNAVAILABLE");}
   }
+  synchronized void revokeEnvironment(){
+    environmentRevoked=true;
+    if(launchOwner!=null)launchOwner.revokeEnvironment();
+  }
   private synchronized void control(int kind){
+    revokeEnvironment();
     if(worker==null)return;
     pendingHttpSequence=0;
     httpAcknowledged.completeExceptionally(new IOException("MAIN_OWNER_CHILD_STOPPED"));
@@ -446,6 +459,7 @@ final class OriginalMainSession implements AutoCloseable {
       account=accountModelEgress;
       accountModelEgress=null;
       accountModelOwner=null;
+      revokeEnvironment();
     }
     if(active!=null)active.revokeReady();
     if(account!=null)account.close();

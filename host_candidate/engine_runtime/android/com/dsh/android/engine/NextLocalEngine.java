@@ -155,6 +155,7 @@ final class NextLocalEngine {
     static synchronized void stop() {
         if (active == null || active.stopping) return;
         active.stopping = true;
+        if (active.session != null) active.session.revokeEnvironment();
         status = "正在停止" + active.label;
         // Closing a pre-Ready session also unblocks a pending pipe transfer.
         OriginalMainSession starting = active.ready ? null : active.session;

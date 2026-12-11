@@ -8,7 +8,17 @@ test "${P51_SIDE_BY_SIDE:-0}" = 0
 # exercise. Only read-only DEX members are sent to the shell-UID VM.
 signed="$1"
 DIR="$2"
-apktool d -f -r --force-manifest "$signed" -o "$DIR/owned"
+decoder=(apktool)
+if test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
+    if test -z "${NEXT_APKTOOL:-}"; then
+        NEXT_APKTOOL="$DIR/apktool-2.7.0.jar"
+        curl --fail --silent --show-error --location --retry 3 \
+          https://github.com/iBotPeaches/Apktool/releases/download/v2.7.0/apktool_2.7.0.jar -o "$NEXT_APKTOOL"
+    fi
+    printf '%s  %s\n' c11b5eb518d9ac2ab18e959cbe087499079072b04d567cdcae5ceb447f9a7e7d "$NEXT_APKTOOL" | sha256sum -c
+    decoder=(java -jar "$NEXT_APKTOOL")
+fi
+"${decoder[@]}" d -f -r --force-manifest "$signed" -o "$DIR/owned"
 python3 -B host_candidate/p40_exact_trampoline.py patch "$signed" "$DIR/owned" --report "$DIR/owned-p40.json"
 python3 -B host_candidate/p47_no_fallback/p47_gate.py patch "$DIR/owned"
 python3 -B host_candidate/engine_runtime/original_startup_diagnostics.py "$signed" "$DIR/owned" --owner-bound
@@ -17,15 +27,22 @@ if test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
     python3 -B host_candidate/engine_runtime/next_settings_dex.py "$DIR/owned"
     standalone_checks=(--next-settings)
 fi
-apktool b "$DIR/owned" -o "$DIR/owned-build-only.apk"
+if test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
+    java -cp "$NEXT_APKTOOL" host_candidate/engine_runtime/AssembleStandaloneDex.java "$DIR/owned/smali" "$DIR/next-main.dex"
+else
+    apktool b "$DIR/owned" -o "$DIR/owned-build-only.apk"
+fi
 python3 - "$signed" "$DIR/owned-build-only.apk" "$DIR/owned-runtime.jar" <<'PYCODE'
 import os, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2]) as staged:
+from pathlib import Path
+with zipfile.ZipFile(sys.argv[1]) as source:
     with zipfile.ZipFile(sys.argv[3], "w") as out:
-        main = staged.read("classes.dex")
         if os.environ.get("V139_STAGE_STANDALONE_WORKER") == "1":
             from host_candidate.engine_runtime.canonical_dex_annotations import canonical_annotations
-            main = canonical_annotations(main)
+            main = canonical_annotations(Path(sys.argv[2]).with_name("next-main.dex").read_bytes())
+        else:
+            with zipfile.ZipFile(sys.argv[2]) as staged:
+                main = staged.read("classes.dex")
         out.writestr("classes.dex", main)
         out.writestr("classes2.dex", source.read("classes2.dex"))
 PYCODE

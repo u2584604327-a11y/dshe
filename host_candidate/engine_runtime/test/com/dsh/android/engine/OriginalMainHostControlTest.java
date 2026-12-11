@@ -137,7 +137,32 @@ public final class OriginalMainHostControlTest {
   catch(IOException denied){yes(kind.failure("ARCHIVE_SEAL").equals(denied.getMessage()),"archive_tamper_denied_"+kind);}
   return plugin;
  }
+ private static final class Receiver {
+  private volatile Map<String,String> activeEnv=Collections.emptyMap();
+  private volatile List<File> activeOverlays=Collections.emptyList();
+ }
+ private static void activeReceiverState()throws Exception{
+  Receiver receiver=new Receiver();
+  Map<String,String> launch=new HashMap<>();
+  launch.put("HOME","/dsh-home");launch.put("PATH","/system/bin");
+  byte[] digest=com.dsh.android.p50.P50OriginalNodeFixedChild.environmentDigest(launch);
+  List<File> overlays=Collections.singletonList(new File("/owner/patch.yml"));
+  try{new OriginalAndroidWebLaunch.ActiveEnvironment(receiver,launch,overlays,new byte[32]);
+   throw new AssertionError("foreign child environment accepted");}
+  catch(IOException denied){yes(receiver.activeEnv.isEmpty()&&receiver.activeOverlays.isEmpty(),"changed environment rejected");}
+  OriginalAndroidWebLaunch.ActiveEnvironment first=new OriginalAndroidWebLaunch.ActiveEnvironment(receiver,launch,overlays,digest);
+  yes(receiver.activeEnv.equals(launch)&&receiver.activeOverlays.equals(overlays),"owned environment and ordered overlays");
+  try{new OriginalAndroidWebLaunch.ActiveEnvironment(receiver,launch,overlays,digest);throw new AssertionError("double install");}
+  catch(IOException denied){yes("NEXT_ACTIVE_RECEIVER_BUSY".equals(denied.getMessage()),"live receiver preserved");}
+  first.close();
+  OriginalAndroidWebLaunch.ActiveEnvironment second=new OriginalAndroidWebLaunch.ActiveEnvironment(receiver,launch,overlays,digest);
+  first.close();
+  yes(receiver.activeEnv.equals(launch)&&receiver.activeOverlays.equals(overlays),"old close preserves next owner");
+  second.close();
+  yes(receiver.activeEnv.isEmpty()&&receiver.activeOverlays.isEmpty(),"stop revokes both fields");
+ }
  public static void main(String[] args)throws Exception{
+  activeReceiverState();
   String shape="/?token="+String.join("",Collections.nCopies(43,"a"));
   String url="dsh web: http://127.0.0.1:34567";
   yes(shape.equals(OriginalMainStartup.launchTarget(url+shape,34567)),"exact_original_startup_url");

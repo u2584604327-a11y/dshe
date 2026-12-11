@@ -25,6 +25,7 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
     final NextPlatformAccount.Grant nextAccount;
     private final Context application;
     private final Path root;
+    private ActiveEnvironment active;
     private boolean claimed;
     private boolean closed;
 
@@ -106,6 +107,10 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             List<String> argv = (List<String>) buildEngineArgs.invoke(generator, node, entry, "web",
                     Arrays.asList(mobilePatch.toFile(), browserPatch.toFile(), patch.toFile()), port);
             ProcessBuilder original = new ProcessBuilder(argv).directory(workspace.toFile()).redirectErrorStream(true);
+            if (receiver != null) {
+                original.environment().clear();
+                original.environment().putAll(P50OriginalNodeFixedChild.expectedNextEnvironment(application));
+            }
             OriginalWebLaunch plan = OriginalWebLaunch.capture(original, node, entry, workspace.toFile(),
                     patch.toFile(), workspacePatchBytes, mobilePatch.toFile(), mobilePatchBytes, mobile,
                     browserPatch.toFile(), browserPatchBytes, browser);
@@ -139,9 +144,69 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         return this.application == application && !claimed && !closed;
     }
 
+    // The original receiver uses these volatile fields for diagnostics. Bind only
+    // after both authenticated HTTP and the exact worker launch environment match.
+    synchronized void bindEnvironment(byte[] digest) throws IOException {
+        if (!nextWorkspace || !claimed || closed || active != null || digest == null)
+            throw new IOException("NEXT_ACTIVE_OWNER");
+        plan.requireSame(original);
+        Path home = root.resolve("home/.dsh");
+        java.util.List<File> patches = java.util.Collections.unmodifiableList(Arrays.asList(
+                home.resolve(OriginalClientPlugin.Kind.MOBILE.patch).toFile(),
+                home.resolve(OriginalClientPlugin.Kind.BROWSER.patch).toFile(),
+                home.resolve(OriginalWebLaunch.WORKSPACE_PATCH).toFile()));
+        try {
+            active = new ActiveEnvironment(engine, original.environment(), patches, digest);
+        } catch (ReflectiveOperationException e) { throw new IOException("NEXT_ACTIVE_RECEIVER_STATE", e); }
+    }
+
+    synchronized void revokeEnvironment() {
+        if (active != null) { active.close(); active = null; }
+    }
+
+    static final class ActiveEnvironment {
+        final Object engine;
+        final java.lang.reflect.Field envField, overlaysField;
+        final java.util.Map<String,String> env;
+        final List<File> overlays;
+
+        ActiveEnvironment(Object engine, java.util.Map<String,String> original, List<File> overlays, byte[] digest)
+                throws ReflectiveOperationException, IOException {
+            this.engine = engine;
+            env = java.util.Collections.unmodifiableMap(new java.util.HashMap<>(original));
+            if (digest == null || !java.security.MessageDigest.isEqual(digest, P50OriginalNodeFixedChild.environmentDigest(env)))
+                throw new IOException("NEXT_ACTIVE_ENV_MISMATCH");
+            this.overlays = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(overlays));
+            envField = engine.getClass().getDeclaredField("activeEnv");
+            overlaysField = engine.getClass().getDeclaredField("activeOverlays");
+            envField.setAccessible(true);
+            overlaysField.setAccessible(true);
+            synchronized (ActiveEnvironment.class) {
+                if (!((java.util.Map<?,?>) envField.get(engine)).isEmpty() ||
+                        !((List<?>) overlaysField.get(engine)).isEmpty()) throw new IOException("NEXT_ACTIVE_RECEIVER_BUSY");
+                overlaysField.set(engine, this.overlays);
+                try { envField.set(engine, env); }
+                catch (IllegalAccessException | RuntimeException failure) {
+                    overlaysField.set(engine, java.util.Collections.emptyList());
+                    throw failure;
+                }
+            }
+        }
+
+        void close() {
+            synchronized (ActiveEnvironment.class) {
+                try {
+                    if (envField.get(engine) == env) envField.set(engine, java.util.Collections.emptyMap());
+                    if (overlaysField.get(engine) == overlays) overlaysField.set(engine, java.util.Collections.emptyList());
+                } catch (IllegalAccessException e) { throw new IllegalStateException("NEXT_ACTIVE_STATE_REVOKE", e); }
+            }
+        }
+    }
+
     @Override public void close() throws IOException {
         synchronized (this) {
             closed = true;
+            revokeEnvironment();
         }
         try {
             plan.closeStore();
