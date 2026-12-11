@@ -19,10 +19,14 @@ if test "${V139_STAGE_STANDALONE_WORKER:-0}" = 1; then
 fi
 apktool b "$DIR/owned" -o "$DIR/owned-build-only.apk"
 python3 - "$signed" "$DIR/owned-build-only.apk" "$DIR/owned-runtime.jar" <<'PYCODE'
-import sys, zipfile
+import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2]) as staged:
     with zipfile.ZipFile(sys.argv[3], "w") as out:
-        out.writestr("classes.dex", staged.read("classes.dex"))
+        main = staged.read("classes.dex")
+        if os.environ.get("V139_STAGE_STANDALONE_WORKER") == "1":
+            from host_candidate.engine_runtime.canonical_dex_annotations import canonical_annotations
+            main = canonical_annotations(main)
+        out.writestr("classes.dex", main)
         out.writestr("classes2.dex", source.read("classes2.dex"))
 PYCODE
 python3 -B host_candidate/p50_original_arm64_node/verify_config_dex.py "$signed" "$DIR/owned-runtime.jar" --owner-bound "${standalone_checks[@]}" "${@:3}"

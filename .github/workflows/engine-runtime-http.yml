@@ -110,7 +110,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17.0.21.1+2'
+          java-version: '17.0.21+2'
       - name: Stage independent ARM64 APK and verify disposable signing controls
         shell: bash
         run: |
@@ -180,7 +180,22 @@ jobs:
               apktool --version
               "$tools/d8" --version
               sha256sum "$tools/lib/d8.jar" "$ANDROID_HOME/platforms/android-35/android.jar"
-            } > SOURCE.txt
+              python - <<'PYTHON'
+          from hashlib import sha256
+          from zipfile import ZipFile
+          tree = sha256()
+          with ZipFile("DSH-Next-v139-unsigned.apk") as archive:
+              for name in sorted(archive.namelist()):
+                  with archive.open(name) as member:
+                      digest = sha256()
+                      for block in iter(lambda: member.read(1048576), b""):
+                          digest.update(block)
+                  tree.update(name.encode() + b"\0" + digest.digest())
+                  if name in ("classes.dex", "classes2.dex", "classes3.dex", "AndroidManifest.xml"):
+                      print(name, digest.hexdigest())
+          print("APK_CONTENT_TREE_SHA256=" + tree.hexdigest())
+          PYTHON
+            } | tee SOURCE.txt
           )
       - name: Retain unsigned full application for independent verification
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
