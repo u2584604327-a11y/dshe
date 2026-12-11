@@ -26,6 +26,7 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
     private final Context application;
     private final Path root;
     private ActiveEnvironment active;
+    private boolean borrowedLayout;
     private boolean claimed;
     private boolean closed;
 
@@ -123,6 +124,43 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         }
     }
 
+    synchronized OriginalAndroidWebLaunch probe(ActiveWebProfile profile) throws Exception {
+        requireActive();
+        File node=P50OriginalNodeFixedChild.verifiedInstallerNode(new File(application.getApplicationInfo().nativeLibraryDir));
+        File entry=root.resolve("engine").resolve(OriginalWebLaunch.ENTRY).toFile();
+        byte[] bytes=readPrivate(entry,11772);
+        if(bytes.length!=11772 || !"80112efe368efb1a39720c7ada0af00442e5131fb2744edaaff8a3e8bb499e6f"
+                .equals(OriginalClientPlugin.sha(bytes,bytes.length)))throw new IOException("NEXT_PROBE_ENTRY");
+        List<File> overlays=active.overlays;
+        Method args=engine.getClass().getDeclaredMethod("buildEngineArgs", File.class,File.class,String.class,List.class,Integer.class);
+        args.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        List<String> argv=(List<String>)args.invoke(engine,node,entry,"web",overlays,0);
+        ProcessBuilder builder=new ProcessBuilder(argv).directory(original.directory()).redirectErrorStream(true);
+        builder.environment().clear();builder.environment().putAll(active.env);
+        OriginalWebLaunch copy=OriginalWebLaunch.capture(builder,node,entry,original.directory(),
+                overlays.get(2),readPrivate(overlays.get(2), OriginalWebLaunch.MAX_PATCH_BYTES),
+                overlays.get(0),readPrivate(overlays.get(0), OriginalWebLaunch.MAX_PATCH_BYTES),plan.mobile,
+                overlays.get(1),readPrivate(overlays.get(1), OriginalWebLaunch.MAX_PATCH_BYTES),plan.browser);
+        DurableSessionSnapshot disposable=profile.temporaryStore();
+        try { copy.bindProbeStore(disposable); }
+        catch(IOException | RuntimeException failure){ disposable.close();throw failure; }
+        OriginalAndroidWebLaunch launch=new OriginalAndroidWebLaunch(engine,builder,copy,application,root,true,null);
+        launch.borrowedLayout=true;
+        return launch;
+    }
+    private static byte[] readPrivate(File file,int limit)throws IOException{
+        if(!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS))throw new IOException("NEXT_PROBE_LAYOUT");
+        try(InputStream input=Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS)){
+            return OriginalClientPlugin.readBounded(input,limit);
+        }
+    }
+    synchronized void requireActive()throws IOException{
+        if(closed||!claimed||!nextWorkspace||active==null||!active.current())throw new IOException("NEXT_DIAGNOSTIC_OWNER");
+        plan.requireSame(original);
+    }
+    boolean probeOnly(){return borrowedLayout;}
+    File engineDirectory(){return root.resolve("engine").toFile();}
     synchronized void claimFor(Context application) throws IOException {
         if (claimed || closed || this.application != application) {
             throw new IOException("MAIN_CHILD_CLAIM_DENIED");
@@ -147,7 +185,7 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
     // The original receiver uses these volatile fields for diagnostics. Bind only
     // after both authenticated HTTP and the exact worker launch environment match.
     synchronized void bindEnvironment(byte[] digest) throws IOException {
-        if (!nextWorkspace || !claimed || closed || active != null || digest == null)
+        if (borrowedLayout || !nextWorkspace || !claimed || closed || active != null || digest == null)
             throw new IOException("NEXT_ACTIVE_OWNER");
         plan.requireSame(original);
         Path home = root.resolve("home/.dsh");
@@ -193,6 +231,13 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
             }
         }
 
+        boolean current() throws IOException {
+            synchronized (ActiveEnvironment.class) {
+                try { return envField.get(engine)==env && overlaysField.get(engine)==overlays; }
+                catch(IllegalAccessException failure){ throw new IOException("NEXT_ACTIVE_STATE",failure); }
+            }
+        }
+
         void close() {
             synchronized (ActiveEnvironment.class) {
                 try {
@@ -211,7 +256,7 @@ final class OriginalAndroidWebLaunch implements AutoCloseable {
         try {
             plan.closeStore();
         } finally {
-            removeLayout(root);
+            if (!borrowedLayout) removeLayout(root);
         }
     }
 

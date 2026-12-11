@@ -105,6 +105,23 @@ def original_entry(base):
     raise ValueError('STANDALONE_ORIGINAL_ENTRY')
 
 
+def active_config_bootstrap(original):
+    source = original.decode()
+    additions = (Path(__file__).parent / 'active_config.mjs').read_text()
+    changes = {
+        'async function run() {\n  receiveModules();': additions + '\nasync function run() {\n  receiveActiveProfile();\n  receiveModules();',
+        "if (mode !== 'default' && mode !== 'fresh-config')": "if (mode !== 'active-config')",
+        '  await entry.runCli();': '  await reportActiveConfig(entry.runCli);',
+        # Failure details from arbitrary config must not reach either pipe.
+        "process.stderr.write('DSH_ORIGINAL_CONFIG_ERROR=' + code + '\\n');": "process.stderr.write('NEXT_ACTIVE_CONFIG_DENIED\\n');",
+    }
+    for before, after in changes.items():
+        if source.count(before) != 1:
+            raise ValueError('NEXT_ACTIVE_CONFIG_SOURCE_DRIFT')
+        source = source.replace(before, after)
+    return source.encode()
+
+
 def assemble(original, staged, output, build_tools):
     if node_stage.hash_file(original) != node_stage.ORIGINAL_APK_SHA:
         raise ValueError('STANDALONE_V138_SOURCE_HASH')
@@ -119,6 +136,9 @@ def assemble(original, staged, output, build_tools):
     config_bootstrap = (SUPERVISOR.parents[5] / 'original_modules.mjs').read_bytes()
     if f'MODULE_BOOTSTRAP_SHA="{hashlib.sha256(config_bootstrap).hexdigest()}"' not in supervisor:
         raise ValueError('STANDALONE_CONFIG_BOOTSTRAP_PIN')
+    active_config = active_config_bootstrap(config_bootstrap)
+    if f'ACTIVE_CONFIG_SHA="{hashlib.sha256(active_config).hexdigest()}"' not in supervisor:
+        raise ValueError('STANDALONE_ACTIVE_CONFIG_PIN')
     with zipfile.ZipFile(staged / 'owned-runtime.jar') as compiled, zipfile.ZipFile(original) as base:
         if compiled.read('classes2.dex') != base.read('classes2.dex'):
             raise ValueError('STANDALONE_SECONDARY_DEX_DRIFT')
@@ -126,7 +146,7 @@ def assemble(original, staged, output, build_tools):
         extras = {'classes3.dex': (worker / 'dex/classes.dex').read_bytes(),
                   'assets/engine-next-main.mjs': bootstrap,
                   'assets/next-original-entry.js': original_entry(base),
-                  'assets/p50-original-modules.mjs': config_bootstrap}
+                  'assets/p50-original-modules.mjs': config_bootstrap, 'assets/next-active-config.mjs': active_config}
         if extras.keys() & set(base.namelist()):
             raise ValueError('STANDALONE_APK_ENTRY_COLLISION')
         with tempfile.TemporaryDirectory(dir=output.parent, prefix='standalone-apk-') as directory:

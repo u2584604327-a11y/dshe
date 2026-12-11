@@ -141,6 +141,39 @@ public final class OriginalMainHostControlTest {
   private volatile Map<String,String> activeEnv=Collections.emptyMap();
   private volatile List<File> activeOverlays=Collections.emptyList();
  }
+ private static DurableSessionSnapshot.State activeState(String extra)throws IOException{
+  String web="/dsh-home/profiles/web";
+  ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+  DataOutputStream out=new DataOutputStream(bytes);
+  out.writeBytes("DSHFS001");out.writeInt(7);
+  for(String name:Arrays.asList("/dsh-home","/dsh-home/profiles",web,"/dsh-workspace",web+"/package.json",
+      "/dsh-home/cordis.patch.yml",extra)){
+   boolean directory=!name.contains(".")&&!name.equals(extra);
+   byte[] value=name.equals(extra)?"private-history".getBytes(StandardCharsets.UTF_8):
+       (name.endsWith(".json")?"{}":"[]").getBytes(StandardCharsets.UTF_8);
+   out.writeShort(name.length());out.writeBytes(name);out.writeByte(directory?1:0);
+   out.writeShort(directory?0700:0600);out.writeLong(0);out.writeInt(directory?0:value.length);
+   if(!directory)out.write(value);
+  }
+  return new DurableSessionSnapshot.State(7,bytes.toByteArray());
+ }
+ private static void diagnosticProjection()throws Exception{
+  deniedStore(()->NextWorkspaceDiagnostic.claimOrDeny(new ProcessBuilder()),"P47_ISOLATED_SUPERVISOR_UNAVAILABLE_NO_HOST_FALLBACK");
+  deniedStore(()->ActiveWebProfile.read(activeState("/dsh-home/profiles/web/custom.js")),"NEXT_PROFILE_UNSUPPORTED_DEPENDENCY");
+  try(ActiveWebProfile p=ActiveWebProfile.read(activeState("/dsh-workspace/history"));
+      DurableSessionSnapshot copy=p.temporaryStore()){
+   ByteArrayOutputStream prefix=new ByteArrayOutputStream();
+   p.writeConfigInputs(prefix);
+   DataInputStream in=new DataInputStream(new ByteArrayInputStream(prefix.toByteArray()));
+   byte[] magic=new byte[8];in.readFully(magic);
+   yes(Arrays.equals(magic,"DSHACT01".getBytes(StandardCharsets.US_ASCII))&&in.readInt()==2&&
+       in.readUnsignedShort()==0x7b7d&&in.readInt()==-1&&in.readInt()==2&&in.readUnsignedShort()==0x5b5d&&
+       in.read()==-1,"only_selected_profile_and_home_inputs_on_wire");
+   String snapshot=new String(copy.read().bytes,StandardCharsets.ISO_8859_1);
+   yes(!snapshot.contains("history")&&!snapshot.contains("private-history")&&snapshot.contains("/profiles/web/package.json"),
+       "probe_copy_excludes_workspace_records");
+  }
+ }
  private static void activeReceiverState()throws Exception{
   Receiver receiver=new Receiver();
   Map<String,String> launch=new HashMap<>();
@@ -163,6 +196,7 @@ public final class OriginalMainHostControlTest {
  }
  public static void main(String[] args)throws Exception{
   activeReceiverState();
+  diagnosticProjection();
   String shape="/?token="+String.join("",Collections.nCopies(43,"a"));
   String url="dsh web: http://127.0.0.1:34567";
   yes(shape.equals(OriginalMainStartup.launchTarget(url+shape,34567)),"exact_original_startup_url");

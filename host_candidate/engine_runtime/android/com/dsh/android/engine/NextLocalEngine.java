@@ -171,7 +171,15 @@ final class NextLocalEngine {
             new Thread(session::revokeAccountModel, "dsh-next-account-revoke").start();
     }
 
+    static synchronized NextWorkspaceDiagnostic diagnostic(Context app) throws Exception {
+        if (active==null || active.app!=app || !active.ready || active.stopping || active.launch==null)
+            throw new IOException("NEXT_DIAGNOSTIC_REQUIRES_READY");
+        active.verifyReady(active.launch.engine,active.session.ownedTransport());
+        return new NextWorkspaceDiagnostic(app,active.launch,active.session);
+    }
+
     private static final class Generation {
+        OriginalAndroidWebLaunch launch;
         final Context app;
         final boolean guest;
         final NextPlatformAccount.Grant account;
@@ -213,6 +221,7 @@ final class NextLocalEngine {
                             synchronized (NextLocalEngine.class) {
                                 if (stopping) return;
                                 handoff.acceptOriginalReady(admitted);
+                                this.launch = launch;
                                 ready = true;
                                 status = label + "已就绪";
                             }

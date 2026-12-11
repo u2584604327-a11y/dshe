@@ -66,7 +66,7 @@ public final class P50OriginalNodeFixedChild {
   private boolean started;
   private WorkerPipes modulePipes;
   private boolean freshConfig,httpServices,webMainTest;
-  private boolean standaloneMain,nextDiagnostic;
+  private boolean standaloneMain,nextDiagnostic,activeConfig;
   private volatile MainStartupDeadline mainStartup;
   private volatile byte[] launchedEnvironment;
 
@@ -189,6 +189,13 @@ public final class P50OriginalNodeFixedChild {
     P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
     result.modulePipes=pipes;result.freshConfig=true;result.nextDiagnostic=true;
     return result;
+  }
+
+  public static P50OriginalNodeFixedChild nextActiveDiagnostic(Context context,
+      Messenger host,String session,WorkerPipes pipes)throws IOException{
+    P50OriginalNodeFixedChild child=nextFreshDiagnostic(context,host,session,pipes);
+    child.activeConfig=true;
+    return child;
   }
 
   static void verifyReleaseArchive(Context context) throws IOException {
@@ -405,7 +412,7 @@ public final class P50OriginalNodeFixedChild {
       env.put("PATH","/system/bin");
       env.put("HOME",modulePipes==null?"/":"/dsh-home");
       if(modulePipes!=null){env.put("DSH_HOME","/dsh-home");
-        env.put("DSH_ORIGINAL_CONFIG_MODE",freshConfig?"fresh-config":"default");
+        env.put("DSH_ORIGINAL_CONFIG_MODE",activeConfig?"active-config":freshConfig?"fresh-config":"default");
         env.put("NODE_OPTIONS","--max-old-space-size=1024");}
       env.put("LD_LIBRARY_PATH",dir.getAbsolutePath());
       env.put("LD_PRELOAD",preloadsEnv.toString());
@@ -501,7 +508,7 @@ public final class P50OriginalNodeFixedChild {
   }
   private String loadModuleBootstrap()throws Exception {
     byte[] bytes;
-    String asset=standaloneMain?"engine-next-main.mjs":webMainTest?"engine-original-main.mjs":
+    String asset=activeConfig?"next-active-config.mjs":standaloneMain?"engine-next-main.mjs":webMainTest?"engine-original-main.mjs":
         httpServices?"engine-http-services.mjs":"p50-original-modules.mjs";
     try(InputStream input=context.getAssets().open(asset);
         ByteArrayOutputStream output=new ByteArrayOutputStream()) {
@@ -515,13 +522,14 @@ public final class P50OriginalNodeFixedChild {
     StringBuilder hash=new StringBuilder(64);
     for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))
       hash.append(String.format(Locale.ROOT,"%02x",b&255));
-    if(!(standaloneMain?STANDALONE_BOOTSTRAP_SHA:webMainTest?MAIN_TEST_BOOTSTRAP_SHA:
+    if(!(activeConfig?ACTIVE_CONFIG_SHA:standaloneMain?STANDALONE_BOOTSTRAP_SHA:webMainTest?MAIN_TEST_BOOTSTRAP_SHA:
         httpServices?HTTP_BOOTSTRAP_SHA:MODULE_BOOTSTRAP_SHA).equals(hash.toString()))
       throw new SecurityException("P50_BOOTSTRAP_HASH_MISMATCH");
     return new String(bytes,StandardCharsets.UTF_8);
   }
   private static final String HTTP_BOOTSTRAP_SHA="c78ea5b631d5716d9cf3aa324613637f5a88919f0744058b382f4b8e503f30b1";
   private static final String MAIN_TEST_BOOTSTRAP_SHA="c25e4f8be63a7bc1a6b8d5ee114a6e81c5362febba3ab4c9387909b92cdafde3";
+  private static final String ACTIVE_CONFIG_SHA="2f09566b990fe9169f1362e0c2d8860569c2645c033b2e28a9dd4be1bd87448a";
   private static final String STANDALONE_BOOTSTRAP_SHA="ee3fad8747d48587b6d81cb77f217d808f6fdcf5ef3524e786b79bb240733318";
   private static final String MODULE_BOOTSTRAP_SHA="bc0c4c874e617016de0bd909c7c665795a7d6ff728e8245677f4e71074bbf140";
 }

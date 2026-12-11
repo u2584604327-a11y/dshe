@@ -60,6 +60,7 @@ jobs:
           echo DSH_PRODUCTION_ENGINE_HTTP_READY=NOT_ATTESTED >> "$GITHUB_STEP_SUMMARY"
           echo ANDROID_ARM64_INSTALL_AND_USER_PROFILE=NOT_TESTED >> "$GITHUB_STEP_SUMMARY"
   next-android-keystore:
+    needs: standalone-v139-build
     if: >-
       github.event.label.name == 'v139-check-runtime' &&
       github.event.pull_request.number == 80 &&
@@ -76,6 +77,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Read the full unsigned candidate from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DSH-Next-v139-unsigned-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/next-candidate
       - name: Enable emulator hardware acceleration
         run: if test -c /dev/kvm; then sudo chmod 666 /dev/kvm; fi
       - name: Verify Android Keystore after force-stop, reboot and sign-out

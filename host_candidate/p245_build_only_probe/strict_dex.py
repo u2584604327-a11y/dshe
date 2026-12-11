@@ -208,7 +208,7 @@ def relocated_instruction(view, rows, ordinals, pc, raw):
     return (fixed, ref)
 
 
-def compare_signed_code(left, right, signed, base, invoke_edits=None):
+def compare_signed_code(left, right, signed, base, invoke_edits=None, *, direct_range_sites=()):
     """Account for assembler layout changes in methods outside the three seams."""
     lc, rc = left.get_code(), right.get_code()
     need((lc.get_registers_size(), lc.get_ins_size()) == (rc.get_registers_size(), rc.get_ins_size()), "SIGNED_REGISTER_FRAME")
@@ -226,7 +226,9 @@ def compare_signed_code(left, right, signed, base, invoke_edits=None):
     for (old_pc, old_raw), (new_pc, new_raw) in zip(lrows.items(), rrows.items()):
         if old_pc in edits:
             before, after = edits.pop(old_pc)
-            need(old_raw[0] in (0x6e, 0x71, 0x72) and new_raw[0] == 0x71 and
+            opcode_ok = (old_raw[0], new_raw[0]) == (0x76, 0x77) if old_pc in direct_range_sites else (
+                old_raw[0] in (0x6e, 0x71, 0x72) and new_raw[0] == 0x71)
+            need(opcode_ok and
                  len(old_raw) == len(new_raw) == 6 and signed.instruction(old_raw) == before and
                  base.instruction(new_raw) == after, "SIGNED_APPROVED_INVOKE")
             continue

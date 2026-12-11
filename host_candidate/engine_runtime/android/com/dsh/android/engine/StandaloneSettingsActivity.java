@@ -96,6 +96,8 @@ public final class StandaloneSettingsActivity extends Activity {
         retryAccount = button(content, "重试恢复上次账户", () -> restoreAccount(true));
         retryAccount.setVisibility(Button.GONE);
         stop = button(content, "停止当前工作区", NextLocalEngine::stop);
+        button(content, "探测当前 web 引擎", () -> inspectWorkspace(true));
+        button(content, "检查当前 web 配置", () -> inspectWorkspace(false));
         button(content, "检查默认引擎配置", this::inspectDefaultConfig);
         importBackup = button(content, "选择 v138 备份", () -> {
             try { startActivityForResult(StandaloneBackupDocument.picker(), PICK_BACKUP); }
@@ -136,6 +138,21 @@ public final class StandaloneSettingsActivity extends Activity {
     private void restoreAccount(boolean retry) {
         try { NextPlatformAccount.restore(getApplicationContext(), retry); }
         catch (IOException denied) { if (retry) message("无法验证账户恢复权限"); }
+    }
+
+    private void inspectWorkspace(boolean probe) {
+        Context app=getApplicationContext();
+        new Thread(() -> {
+            String result;
+            try {
+                if (probe) result=NextWorkspaceDiagnostic.probe(app) ? "独立探测进程已输出启动地址" : "探测进程未就绪";
+                else result=NextConfigDiagnostic.inspectActive(app);
+            } catch(Exception | LinkageError denied) {
+                result="诊断未完成，请确认当前工作区已就绪且仍在运行";
+            }
+            String feedback=result;
+            main.post(() -> { if (!isDestroyed() && !isFinishing()) message(feedback); });
+        }, "dsh-next-workspace-diagnostic").start();
     }
 
     private void inspectDefaultConfig() {

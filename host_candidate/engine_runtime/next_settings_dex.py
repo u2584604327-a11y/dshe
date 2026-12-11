@@ -17,7 +17,42 @@ CONFIG_CLAIM = (b'Lcom/dsh/android/engine/NextConfigDiagnostic;', b'claimOrDeny'
                 (b'Ljava/lang/ProcessBuilder;',), b'Ljava/lang/Process;')
 
 
+PROBE_OWNER = b'Lcom/dsh/android/engine/NextWorkspaceDiagnostic;'
+PROBE_CLAIM = (PROBE_OWNER, b'claimOrDeny', (b'Ljava/lang/ProcessBuilder;',), b'Ljava/lang/Process;')
+ENGINE = b'Lcom/dsh/android/EngineManager;'
+BOOTSTRAP = b'Lcom/dsh/android/termux/TermuxBootstrap;'
+OBJ = b'Ljava/lang/Object;'
+FILE = b'Ljava/io/File;'
+PROBE_RESOURCES = {
+    16: ((bytes.fromhex('6e100000'), (BOOTSTRAP, b'getNodeBinary', (), FILE)),
+         (bytes.fromhex('71207000'), (PROBE_OWNER, b'node', (OBJ, OBJ), FILE))),
+    28: ((bytes.fromhex('76011400'), (ENGINE, b'getEngineDir', (), FILE)),
+         (bytes.fromhex('77011400'), (PROBE_OWNER, b'engineDirectory', (OBJ,), FILE))),
+    264: ((bytes.fromhex('76011400'), (ENGINE, b'getWorkspaceDir', (), FILE)),
+          (bytes.fromhex('77011400'), (PROBE_OWNER, b'workspaceDirectory', (OBJ,), FILE))),
+}
+
+def patch_probe(root):
+    engine = root / 'smali/com/dsh/android/EngineManager.smali'
+    source = engine.read_text()
+    match = re.search(r'^\.method private final probeBoot\(Ljava/lang/String;Ljava/util/List;J\).*?^\.end method$', source, re.M | re.S)
+    if not match:
+        raise ValueError('NEXT_PROBE_METHOD')
+    body = match[0]
+    for pc, ((_, old), (_, new)) in PROBE_RESOURCES.items():
+        before = 'invoke-virtual {v0}' if pc == 16 else 'invoke-direct/range {p0 .. p0}'
+        after = 'invoke-static {v0, v7}' if pc == 16 else 'invoke-static/range {p0 .. p0}'
+        def ref(method):
+            owner, name, params, result = method
+            return (owner + b'->' + name + b'(' + b''.join(params) + b')' + result).decode()
+        anchor = before + ', ' + ref(old)
+        if body.count(anchor) != 1:
+            raise ValueError('NEXT_PROBE_ORIGINAL_RESOURCE')
+        body = body.replace(anchor, after + ', ' + ref(new))
+    engine.write_text(source[:match.start()] + body + source[match.end():])
+
 def patch(root):
+    patch_probe(root)
     side = root / 'smali/com/dsh/android/MainActivity.smali'
     source = side.read_text()
     header = re.escape('.method private static final ' + METHOD[1] + METHOD[2])
@@ -38,7 +73,11 @@ def patch(root):
     current = 'Lcom/dsh/android/engine/NextConfigDiagnostic;->claimOrDeny(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;'
     if text.count(previous) != 1:
         raise ValueError('NEXT_CONFIG_BRIDGE_MISSING')
-    bridge.write_text(text.replace(previous, current))
+    text = text.replace(previous, current)
+    previous = 'Lcom/dsh/android/p47/P47LaunchGate;->probeOrDeny(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;'
+    if text.count(previous) != 1:
+        raise ValueError('NEXT_PROBE_BRIDGE_MISSING')
+    bridge.write_text(text.replace(previous, 'Lcom/dsh/android/engine/NextWorkspaceDiagnostic;->claimOrDeny(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;'))
 
 
 if __name__ == '__main__':

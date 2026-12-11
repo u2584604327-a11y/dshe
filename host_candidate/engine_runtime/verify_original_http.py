@@ -25,6 +25,41 @@ def require(value, code):
         raise RuntimeError(code)
 
 
+def verify_active_config(node, original, stream, work):
+    from assemble_standalone import active_config_bootstrap
+    bootstrap = active_config_bootstrap(original.read_bytes()).decode()
+    # Use the v138 web bundle selection. Only the optional home patch changes.
+    manifest = b'{"private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]}}}'
+    def render(patch):
+        with tempfile.TemporaryFile(dir=work) as wire:
+            wire.write(b'DSHACT01')
+            for item in (manifest, None, patch):
+                wire.write(struct.pack('>i', -1 if item is None else len(item)))
+                if item is not None:
+                    wire.write(item)
+            stream.seek(0)
+            shutil.copyfileobj(stream, wire, 1024 * 1024)
+            wire.seek(0)
+            return subprocess.run([node, '--openssl-config=/dev/null', '--no-warnings', '--permission',
+                                   '--input-type=module', '--eval', bootstrap], stdin=wire, capture_output=True,
+                                  env={'HOME':'/dsh-home','DSH_HOME':'/dsh-home','DSH_ORIGINAL_CONFIG_MODE':'active-config'},
+                                  timeout=30)
+    canary = b'private-diagnostic-value'
+    def patched(value):
+        return b"- insert:\n    - id: active-config-control\n      name: 'control'\n      config:\n        marker: " + value + b"\n"
+    def counts(value):
+        result = render(patched(value))
+        match = re.fullmatch(rb'NEXT_ACTIVE_CONFIG ([1-9]\d*) ([1-9]\d*)\n', result.stdout)
+        require(result.returncode == 0 and not result.stderr and match is not None, 'NEXT_ACTIVE_REDACTED_OUTPUT')
+        return tuple(map(int, match.groups()))
+    before = counts(canary)
+    after = counts(canary + b'1234567')
+    require(after[0] > before[0] and after[1] == before[1], 'NEXT_ACTIVE_HOME_PATCH_NOT_RENDERED')
+    bad = render(b'- [' + canary)
+    require(bad.returncode != 0 and not bad.stdout and canary not in bad.stderr, 'NEXT_ACTIVE_BAD_CONFIG_LEAK')
+    print('NEXT_ACTIVE_ORIGINAL_CONFIG_HOME_PATCH_REDACTION_AND_INVALID_YAML=PASS_HOST')
+
+
 def reference(apk, destination, wire):
     with apk.open('rb') as source:
         require(hashlib.file_digest(source, 'sha256').hexdigest() == APK_SHA, 'ORIGINAL_APK_SHA')
@@ -138,6 +173,7 @@ def main():
                                         stdin=stream, capture_output=True, timeout=30,
                                         env={'HOME':'/dsh-home','DSH_HOME':'/dsh-home',
                                              'DSH_ORIGINAL_CONFIG_MODE':'fresh-config'}, cwd=work)
+                verify_active_config(node,diagnostic,stream,work)
             finally:
                 stream.seek(0)
                 stream.write(b'DSHMOD02')

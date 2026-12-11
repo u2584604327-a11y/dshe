@@ -128,6 +128,8 @@ final class HttpProcessTransport extends Process implements Closeable {
        !hostSession.matches("[0-9a-f]{64}")||ownerEpoch<=0||
        (requestedPort==null?profileStore==null:requestedPort<0||requestedPort>65535))
       throw new IOException("AUTHENTICATED_RUNTIME_REQUIRED");
+    if(launch!=null&&launch.probeOnly()&&(egress!=null||nextAccount||!Integer.valueOf(0).equals(requestedPort)))
+      throw new IOException("NEXT_PROBE_SCOPE");
     child=authenticatedChild;launchOwner=launch;this.ownerEpoch=ownerEpoch;
     this.nextAccount=nextAccount;
     this.profileStore=profileStore;this.mergedError=mergedError;
@@ -185,7 +187,7 @@ final class HttpProcessTransport extends Process implements Closeable {
     return logs[0].reader;
   }
   synchronized void attachReadyProof(OriginalMainStartup.ReadyProof proof,InputStream output)throws IOException{
-    if(!mainOutputClaimed.get()||verifiedMainOutput!=null||!proof.isCurrent(this)||!readyProof.compareAndSet(null,proof))
+    if((launchOwner!=null&&launchOwner.probeOnly())||!mainOutputClaimed.get()||verifiedMainOutput!=null||!proof.isCurrent(this)||!readyProof.compareAndSet(null,proof))
       throw new IOException("MAIN_READY_PROOF_NOT_CURRENT");
     if(!proof.isCurrent(this)){
       readyProof.compareAndSet(proof,null);
@@ -203,7 +205,7 @@ final class HttpProcessTransport extends Process implements Closeable {
   }
   synchronized void installAccountModelEgress(OriginalWebLaunch owner,OriginalAccountModelEgress egress)
       throws IOException {
-    if(owner==null||owner!=launchOwner||egress==null||!egress.isFor(owner,ownerEpoch)||accountModelEgressInstalled
+    if(owner==null||owner!=launchOwner||owner.probeOnly()||egress==null||!egress.isFor(owner,ownerEpoch)||accountModelEgressInstalled
         ||closed.get()||stopping.get()||!child.isAlive())throw new IOException("MODEL_LAUNCH_SCOPE_REQUIRED");
     accountModelEgress=egress;
     accountModelEgressInstalled=true;
@@ -390,7 +392,7 @@ final class HttpProcessTransport extends Process implements Closeable {
         Socket socket=listener.accept();
         boolean published=false;
         try{
-          if(!socket.getInetAddress().isLoopbackAddress())continue;
+          if((launchOwner!=null&&launchOwner.probeOnly())||!socket.getInetAddress().isLoopbackAddress())continue;
           socket.setTcpNoDelay(true);socket.setSoTimeout(0); // Original HTTP header/request timers own idle/SSE policy.
           byte[] address=socket.getInetAddress().getAddress();
           if(address.length!=4)throw new IOException("PEER_FAMILY");

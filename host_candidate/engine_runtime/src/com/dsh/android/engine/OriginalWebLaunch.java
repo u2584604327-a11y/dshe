@@ -25,6 +25,7 @@ final class OriginalWebLaunch {
     final OriginalClientPlugin mobile, browser;
     private DurableSessionSnapshot store;
     private boolean storeTaken;
+    private boolean probeOnly;
 
     private OriginalWebLaunch(ProcessBuilder original, List<String> argv, Integer port,
             OriginalClientPlugin mobile, OriginalClientPlugin browser) {
@@ -114,6 +115,14 @@ final class OriginalWebLaunch {
         store = approved;
     }
 
+    synchronized void bindProbeStore(DurableSessionSnapshot projection) throws IOException {
+        require(Integer.valueOf(0).equals(port), "NEXT_PROBE_EPHEMERAL_PORT");
+        bindStore(projection);
+        probeOnly = true;
+    }
+
+    synchronized boolean probeOnly() { return probeOnly; }
+
     synchronized void requireStore() throws IOException {
         require(store != null && !storeTaken, "MAIN_LAUNCH_STORE_UNAVAILABLE");
         store.requireLaunch(this);
@@ -123,6 +132,12 @@ final class OriginalWebLaunch {
         requireStore();
         storeTaken = true;
         return store;
+    }
+
+    synchronized ActiveWebProfile activeProfile() throws IOException {
+        require(storeTaken && store != null, "NEXT_PROFILE_STORE_REQUIRED");
+        store.requireLaunch(this);
+        return ActiveWebProfile.read(store.read());
     }
 
     synchronized void closeStore() throws IOException {

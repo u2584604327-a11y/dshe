@@ -39,6 +39,8 @@ final class OriginalMainSession implements AutoCloseable {
   private HttpProcessTransport launchTransport;
   private OriginalAndroidWebLaunch launchOwner;
   private boolean environmentRevoked;
+  private OriginalMainSession diagnosticChild;
+  private boolean subordinate;
   private volatile P50OriginalEngineConfig configOwner;
   private P184ChildStartReceipt configReceipt;
   private OriginalAndroidWebLaunch accountModelOwner;
@@ -195,7 +197,7 @@ final class OriginalMainSession implements AutoCloseable {
         public void requestForceStop(){control(P48FixedIsolatedChild.KILL);}
       },pipes,epoch);
       Bundle data=new Bundle();data.putString("session",session);data.putLong("epoch",epoch);data.putLong("request_seq",1);
-      if(configOwner!=null)data.putInt("mode",OriginalMainIsolatedService.FRESH_CONFIG);
+      if(configOwner!=null)data.putInt("mode",subordinate?OriginalMainIsolatedService.ACTIVE_CONFIG:OriginalMainIsolatedService.FRESH_CONFIG);
       data.putLong("issued_ms",SystemClock.elapsedRealtime());data.putBundle("process_pipes",pipes.workerBundle());
       Message request=Message.obtain(null,P48FixedIsolatedChild.START);request.setData(data);request.replyTo=inbox;
       worker.send(request);
@@ -205,7 +207,7 @@ final class OriginalMainSession implements AutoCloseable {
   P37RemoteProcess awaitChild(OriginalAndroidWebLaunch owner)throws Exception{
     if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("MAIN_TEST_BACKGROUND_REQUIRED");
     synchronized(this){
-      if(!bindRequested.get()||closed.get()||owner==null||owner.engine!=receiver
+      if(!bindRequested.get()||closed.get()||owner==null||owner.engine!=receiver||subordinate!=owner.probeOnly()
           ||(accountModelOwner!=null&&accountModelOwner!=owner)
           ||!childClaimed.compareAndSet(false,true))
         throw new IOException("MAIN_CHILD_CLAIM_DENIED");
@@ -355,7 +357,7 @@ final class OriginalMainSession implements AutoCloseable {
    * before Binder CLAIM. The returned handle only needs to be closed on revocation. */
   java.io.Closeable authorizeAccountModel(OriginalAndroidWebLaunch owner,
       OriginalAccountModelEgress.Credential credential)throws IOException {
-    if(!P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())||owner==null
+    if(subordinate||!P50OriginalNodeFixedChild.releaseIdentityProvisioned(context.getPackageName())||owner==null||owner.probeOnly()
         ||(owner.nextWorkspace&&(owner.nextAccount==null||owner.nextAccount!=credential))
         ||owner.engine!=receiver||!owner.unclaimedBy(context))
       throw new IOException("MODEL_ORIGINAL_LAUNCH_REQUIRED");
@@ -386,6 +388,13 @@ final class OriginalMainSession implements AutoCloseable {
     }
   }
   synchronized boolean reserveHandoff(OriginalAndroidWebLaunch owner,P37RemoteProcess exact){
+    if(owner.probeOnly())return false;
+    return reserveTransport(owner,exact);
+  }
+  synchronized void reserveProbe(OriginalAndroidWebLaunch owner,P37RemoteProcess exact)throws IOException{
+    if(!subordinate||!owner.probeOnly()||accountModelOwner!=null||!reserveTransport(owner,exact))throw new IOException("NEXT_PROBE_CHILD");
+  }
+  private boolean reserveTransport(OriginalAndroidWebLaunch owner,P37RemoteProcess exact){
     if(closed.get()||handoffOffered||!ownsChild(exact)||launchOwner!=owner)return false;
     handoffOffered=true;
     return true;
@@ -410,7 +419,7 @@ final class OriginalMainSession implements AutoCloseable {
   void confirmHttpVerified(OriginalAndroidWebLaunch owner,HttpProcessTransport transport)
       throws IOException,InterruptedException {
     synchronized(this){
-      if(!ownsLaunch(owner,transport)||!transport.hasCurrentReadyProof()||worker==null
+      if(owner.probeOnly()||!ownsLaunch(owner,transport)||!transport.hasCurrentReadyProof()||worker==null
           ||pendingHttpSequence!=0||httpAcknowledged.isDone())
         throw new IOException("MAIN_OWNER_READY_CONTROL_DENIED");
       pendingHttpSequence=requestSequence+1;
@@ -420,8 +429,29 @@ final class OriginalMainSession implements AutoCloseable {
     try{httpAcknowledged.get(5,TimeUnit.SECONDS);}
     catch(ExecutionException|TimeoutException denied){throw new IOException("MAIN_OWNER_READY_ACK_UNAVAILABLE");}
   }
+  synchronized void attachDiagnostic(OriginalAndroidWebLaunch owner,OriginalMainSession secondary)throws IOException{
+    requireDiagnosticOwner(owner);
+    if(diagnosticChild!=null||secondary==this||secondary.context!=context||secondary.receiver!=receiver)
+      throw new IOException("NEXT_DIAGNOSTIC_BUSY");
+    secondary.subordinate=true;
+    diagnosticChild=secondary;
+  }
+  synchronized void checkDiagnostic(OriginalAndroidWebLaunch owner,OriginalMainSession secondary)throws IOException{
+    if(diagnosticChild!=secondary)throw new IOException("NEXT_DIAGNOSTIC_REVOKED");
+    requireDiagnosticOwner(owner);
+  }
+  private void requireDiagnosticOwner(OriginalAndroidWebLaunch owner)throws IOException{
+    if(environmentRevoked||owner==null||!owner.nextWorkspace||owner.probeOnly()||launchTransport==null
+        ||!ownsLaunch(owner,launchTransport)||!launchTransport.hasCurrentReadyProof())throw new IOException("NEXT_DIAGNOSTIC_REVOKED");
+    owner.requireActive();
+    if(owner.nextAccount!=null)owner.nextAccount.currentToken();
+  }
+  synchronized void detachDiagnostic(OriginalMainSession secondary){
+    if(diagnosticChild==secondary)diagnosticChild=null;
+  }
   synchronized void revokeEnvironment(){
     environmentRevoked=true;
+    if(diagnosticChild!=null){OriginalMainSession child=diagnosticChild;diagnosticChild=null;child.close();}
     if(launchOwner!=null)launchOwner.revokeEnvironment();
   }
   private synchronized void control(int kind){

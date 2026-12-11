@@ -58,6 +58,9 @@ def verify(original, candidate, startup_diagnostics=False, owned_ready=False, ow
         strict.need(len(sites) == 1, 'CONFIG_EXACT_ONE_AUTHORIZED_START')
         pc, encoding = sites[0]
         calls = dict(edits.get(key, {}))
+        if next_settings and key[1] == 'probeBoot':
+            strict.need(not calls.keys() & settings.PROBE_RESOURCES.keys(), 'NEXT_PROBE_EDIT_COLLISION')
+            calls.update(settings.PROBE_RESOURCES)
         strict.need(pc not in calls, 'CONFIG_TYPED_START_EDIT_COLLISION')
         if owner_bound and key == strict.START:
             strict.need(pc == diagnostics.OWNED_START_PC and encoding == bytes.fromhex('6e100000'),
@@ -68,7 +71,8 @@ def verify(original, candidate, startup_diagnostics=False, owned_ready=False, ow
         if owner_bound and key == strict.START:
             diagnostics.verify_owned_entry(strict, signed, current, old[key], new[key], calls)
         else:
-            strict.compare_signed_code(old[key], new[key], signed, current, calls)
+            strict.compare_signed_code(old[key], new[key], signed, current, calls,
+                                       direct_range_sites=(28, 264) if next_settings and key[1] == "probeBoot" else ())
         bridge = new[('Lcom/dsh/android/p40/P40ProcessBridge;', target,
                       '(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;')]
         raw = list(current.rows(bridge).values())
@@ -77,6 +81,8 @@ def verify(original, candidate, startup_diagnostics=False, owned_ready=False, ow
                     (b'Ljava/lang/ProcessBuilder;',), b'Ljava/lang/Process;')
         if next_settings and target == 'configOrDeny':
             expected = settings.CONFIG_CLAIM
+        if next_settings and target == 'probeOrDeny':
+            expected = settings.PROBE_CLAIM
         code = bridge.get_code()
         strict.need(bridge.get_access_flags() == 0x9 and len(raw) == 3 and
                     (code.get_registers_size(), code.get_ins_size(), code.get_outs_size()) == (2, 1, 1) and
@@ -129,10 +135,13 @@ if __name__ == '__main__':
         bridge_key = ('Lcom/dsh/android/p40/P40ProcessBridge;', 'configOrDeny',
                       '(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;')
         bridge_start = methods[bridge_key].get_code().get_off() + 16
-        wrong_ref = next(idx for idx in range(view.tables['METHOD'][0]) if
-                         view.resolve('METHOD', idx) ==
-                         (b'Lcom/dsh/android/p47/P47LaunchGate;', b'probeOrDeny',
-                          (b'Ljava/lang/ProcessBuilder;',), b'Ljava/lang/Process;'))
+        wrong_mode = (b'Lcom/dsh/android/p47/P47LaunchGate;', b'probeOrDeny',
+                      (b'Ljava/lang/ProcessBuilder;',), b'Ljava/lang/Process;')
+        if args.next_settings:
+            import next_settings_dex as settings
+            wrong_mode = settings.PROBE_CLAIM
+        wrong_ref = next(idx for idx in range(view.tables['METHOD'][0])
+                         if view.resolve('METHOD', idx) == wrong_mode)
         strict.need(dump.get_code().get_tries_size() > 0, 'CONFIG_NEGATIVE_TRY_REQUIRED')
         try_offset = (start + 2 * dump.get_code().get_insns_size() + 3) & ~3
         try_start, length = struct.unpack_from('<IH', payload, try_offset)
@@ -150,6 +159,11 @@ if __name__ == '__main__':
         if args.next_settings:
             import next_settings_dex as settings
             offset = methods[settings.METHOD].get_code().get_off() + 16 + settings.PC + 4
+            probe = next(methods[key] for key in strict.SIGNED_BRIDGED if key[1] == 'probeBoot')
+            resolved = [pc for pc, raw in view.rows(probe).items() if view.instruction(raw) == settings.PROBE_RESOURCES[16][1]]
+            strict.need(len(resolved) == 1, 'NEXT_PROBE_NODE_RECEIVER_SITE')
+            position = probe.get_code().get_off() + 16 + resolved[0] + 4
+            mutations['NEXT_PROBE_FOREIGN_RECEIVER'] = (position, bytes([payload[position] ^ 0x10]))
             mutations['NEXT_SETTINGS_CONTEXT_REGISTER'] = (offset, bytes([payload[offset] ^ 0x10]))
         if args.startup_diagnostics or args.owned_ready:
             import original_startup_diagnostics as diagnostics
@@ -201,7 +215,8 @@ if __name__ == '__main__':
                 try:
                     verify(args.original, negative, *modes)
                 except strict.Deny as denied:
-                    expected = {'STARTUP_HISTORY_REGISTER': 'P246_DENY_SIGNED_APPROVED_INVOKE',
+                    expected = {'NEXT_PROBE_FOREIGN_RECEIVER': 'P246_DENY_SIGNED_APPROVED_INVOKE',
+                                'STARTUP_HISTORY_REGISTER': 'P246_DENY_SIGNED_APPROVED_INVOKE',
                                 'NEXT_SETTINGS_CONTEXT_REGISTER': 'P246_DENY_SIGNED_APPROVED_INVOKE',
                                 'STARTUP_HELPER_BRANCH': 'P246_DENY_STARTUP_DIAGNOSTICS_HELPER_BODY',
                                 'OWNED_READY_PROCESS_REGISTER': 'P246_DENY_SIGNED_APPROVED_INVOKE',

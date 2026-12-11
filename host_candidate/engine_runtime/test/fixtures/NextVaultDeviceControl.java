@@ -22,11 +22,41 @@ public final class NextVaultDeviceControl extends Activity {
             try {
                 inspect(mode);
                 Log.i("NextVaultControl", "VAULT_MODE=" + mode + " PASS pid=" + Process.myPid());
-            } catch (Exception | AssertionError failure) {
+            } catch (Exception | AssertionError | LinkageError failure) {
                 // Only the exception type is needed by CI.
                 Log.e("NextVaultControl", "VAULT_MODE=" + mode + " FAIL type=" + failure.getClass().getSimpleName());
             } finally { runOnUiThread(this::finish); }
         }, "next-vault-device-control").start();
+    }
+
+    private void verifyCandidateProbe() throws Exception {
+        java.io.File dex = new java.io.File(getCodeCacheDir(), "candidate-dex.jar");
+        try (java.io.InputStream source = getAssets().open("candidate-dex.jar");
+             java.io.FileOutputStream target = new java.io.FileOutputStream(dex)) {
+            if (!dex.setReadOnly()) throw new java.io.IOException("candidate_mode");
+            byte[] buffer = new byte[65536];
+            int n;
+            while ((n = source.read(buffer)) != -1) target.write(buffer, 0, n);
+        }
+        try {
+            ClassLoader loader = new dalvik.system.PathClassLoader(dex.getPath(), getClassLoader().getParent());
+            Class<?> manager = loader.loadClass("com.dsh.android.EngineManager");
+            java.lang.reflect.Constructor<?> constructor = manager.getDeclaredConstructor(android.content.Context.class);
+            constructor.setAccessible(true);
+            Object receiver = constructor.newInstance(getApplicationContext());
+            Object result = manager.getMethod("probeBootForBridge$app_systemRelease", String.class, java.util.List.class)
+                    .invoke(receiver, "web", null);
+            if (result != null) throw new AssertionError("unleased_empty_workspace");
+            Class<?> bridge = loader.loadClass("com.dsh.android.p40.P40ProcessBridge");
+            try {
+                bridge.getMethod("probeOrDeny", ProcessBuilder.class).invoke(null, new ProcessBuilder());
+                throw new AssertionError("unleased_process");
+            } catch (java.lang.reflect.InvocationTargetException denied) {
+                Throwable cause = denied.getCause();
+                if (!(cause instanceof java.io.IOException) ||
+                        !"P47_ISOLATED_SUPERVISOR_UNAVAILABLE_NO_HOST_FALLBACK".equals(cause.getMessage())) throw denied;
+            }
+        } finally { Files.delete(dex.toPath()); }
     }
 
     private void inspect(String mode) throws Exception {
@@ -34,6 +64,9 @@ public final class NextVaultDeviceControl extends Activity {
         Path encrypted = root.resolve("next-platform-grant-v1");
         Path copy = root.resolve("expired-test-copy");
         switch (mode) {
+            case "candidate_probe":
+                verifyCandidateProbe();
+                break;
             case "save":
                 NextAccountVault.save(this, new NextGrantEnvelope.Record(SCOPE, TOKEN));
                 if (new String(Files.readAllBytes(encrypted), StandardCharsets.US_ASCII).contains(TOKEN))

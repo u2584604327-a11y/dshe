@@ -13,7 +13,17 @@ sdk="$ANDROID_HOME"
 java_api="$sdk/platforms/android-35/android.jar"
 tools="$sdk/build-tools/35.0.0"
 root=host_candidate/engine_runtime
-mkdir "$work/classes" "$work/dex"
+mkdir "$work/classes" "$work/dex" "$work/assets"
+# Exercise the exact generated DEX under ART in the existing disposable app UID.
+(cd "$RUNNER_TEMP/next-candidate" && sha256sum -c SHA256SUMS)
+python3 - "$RUNNER_TEMP/next-candidate/DSH-Next-v139-unsigned.apk" "$work/assets/candidate-dex.jar" <<'PYTHON'
+import re, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as apk, zipfile.ZipFile(sys.argv[2], 'x', zipfile.ZIP_DEFLATED) as dex:
+    entries = [n for n in apk.namelist() if re.fullmatch(r'classes(?:[2-9][0-9]*)?\.dex', n)]
+    assert 'classes.dex' in entries and 'classes2.dex' in entries
+    for name in entries:
+        dex.writestr(name, apk.read(name))
+PYTHON
 cat > "$work/AndroidManifest.xml" <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.dsh.next.vaultcontrol">
     <application android:allowBackup="false">
@@ -26,7 +36,7 @@ javac --release 8 -cp "$java_api" -sourcepath "$sources" -d "$work/classes" \
   "$root/test/fixtures/NextVaultDeviceControl.java"
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$java_api" --output "$work/dex" "$work/classes.jar"
-"$tools/aapt" package -f -M "$work/AndroidManifest.xml" -I "$java_api" --min-sdk-version 26 \
+"$tools/aapt" package -f -A "$work/assets" -M "$work/AndroidManifest.xml" -I "$java_api" --min-sdk-version 26 \
   --target-sdk-version 35 -F "$work/control-raw.apk"
 (cd "$work/dex" && zip -q "$work/control-raw.apk" classes.dex)
 "$tools/zipalign" -f 4 "$work/control-raw.apk" "$work/control-aligned.apk"
@@ -52,6 +62,8 @@ run_mode() {
   return 1
 }
 
+run_mode candidate_probe
+echo NEXT_CANDIDATE_ORIGINAL_UNLEASED_PROBE_AND_P47_DENIAL=PASS_EMULATOR
 saved=$(run_mode save)
 adb shell am force-stop "$package"
 cold=$(run_mode cold)
