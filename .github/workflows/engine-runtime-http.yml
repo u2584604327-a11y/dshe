@@ -1,0 +1,216 @@
+name: Engine runtime HTTP transport with original authentication and frontend
+on:
+  pull_request:
+    types: [labeled]
+permissions:
+  contents: read
+concurrency:
+  group: engine-runtime-http-${{ github.event.pull_request.number }}-${{ github.event.action }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+jobs:
+  original-http-services:
+    if: >-
+      github.event.label.name == 'v139-check-runtime' &&
+      github.event.pull_request.number == 80 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dsh/p96-original-engine-stream-owner-narrow-20261030'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.4.0'
+      - name: Verify original closure and run real HTTP, auth, frontend and protocol rejection
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/original-http"
+          gh release download dsh-baseline-v135dsh-baseline-v135 \
+            --repo u2584604327-a11y/dshe \
+            --pattern DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk --dir "$RUNNER_TEMP/original-http"
+          node host_candidate/engine_runtime/test/ci_selector.test.cjs
+          python3 -u host_candidate/engine_runtime/test_original_native_bundle.py \
+            "$RUNNER_TEMP/original-http/DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk"
+          python3 -u host_candidate/engine_runtime/test_original_android_bundles.py \
+            "$RUNNER_TEMP/original-http/DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk"
+          python3 -u host_candidate/engine_runtime/verify_original_http.py \
+            --apk "$RUNNER_TEMP/original-http/DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk" \
+            --android-jar "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/platforms/android-35/android.jar" \
+            --node "$(command -v node)" | tee "$RUNNER_TEMP/http-result.txt"
+          cat "$RUNNER_TEMP/http-result.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Clear disposable original source and test credential directory
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/original-http" "$RUNNER_TEMP/http-result.txt"
+          echo DSH_PRODUCTION_ENGINE_HTTP_READY=NOT_ATTESTED >> "$GITHUB_STEP_SUMMARY"
+          echo ANDROID_ARM64_INSTALL_AND_USER_PROFILE=NOT_TESTED >> "$GITHUB_STEP_SUMMARY"
+  next-android-keystore:
+    needs: standalone-v139-build
+    if: >-
+      github.event.label.name == 'v139-check-runtime' &&
+      github.event.pull_request.number == 80 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dsh/p96-original-engine-stream-owner-narrow-20261030'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Read the full unsigned candidate from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DSH-Next-v139-unsigned-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/next-candidate
+      - name: Enable emulator hardware acceleration
+        run: if test -c /dev/kvm; then sudo chmod 666 /dev/kvm; fi
+      - name: Verify Android Keystore after force-stop, reboot and sign-out
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
+          script: bash host_candidate/engine_runtime/test/android_next_vault.sh
+  standalone-v139-build:
+    if: >-
+      github.event.label.name == 'v139-check-runtime' &&
+      github.event.pull_request.number == 80 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dsh/p96-original-engine-stream-owner-narrow-20261030'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.14'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17.0.21+2'
+      - name: Stage independent ARM64 APK and verify disposable signing controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/next-v139.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          python -m pip install --no-cache-dir -r host_candidate/requirements.txt
+          mkdir "$work/bin"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/iBotPeaches/Apktool/releases/download/v2.7.0/apktool_2.7.0.jar -o "$work/apktool.jar"
+          printf '%s  %s\n' c11b5eb518d9ac2ab18e959cbe087499079072b04d567cdcae5ceb447f9a7e7d "$work/apktool.jar" | sha256sum -c
+          printf '%s\n' '#!/bin/sh' 'exec java -jar "$NEXT_APKTOOL" "$@"' > "$work/bin/apktool"
+          chmod 700 "$work/bin/apktool"
+          export NEXT_APKTOOL="$work/apktool.jar" PATH="$work/bin:$PATH" TZ=UTC LC_ALL=C.UTF-8
+          gh release download dsh-baseline-v135dsh-baseline-v135 \
+            --repo u2584604327-a11y/dshe \
+            --pattern DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk --dir "$work"
+          original="$work/DSH-vc138-P0-OFFLINE-TEST-fixed-signature.apk"
+          P47_NO_HOST_FALLBACK=1 P181_THREE_ORIGINAL_START_DENY=1 P51_SIDE_BY_SIDE=0 \
+            V139_STAGE_STANDALONE_WORKER=1 bash host_candidate/engine_runtime/prepare_owned_dex.sh "$original" "$work" --negative-checks
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          unsigned="$work/standalone-unsigned.apk"
+          signed="$work/disposable-test.apk"
+          python host_candidate/engine_runtime/assemble_standalone.py assemble "$original" "$work" "$unsigned" "$tools"
+          export DSH_NEXT_KEYSTORE_PASSWORD DSH_NEXT_KEYSTORE_B64
+          DSH_NEXT_KEYSTORE_PASSWORD=$(openssl rand -hex 24)
+          keytool -genkeypair -alias dsh-next -keyalg RSA -validity 1 -storetype PKCS12 -keystore "$work/test.p12" \
+            -storepass:env DSH_NEXT_KEYSTORE_PASSWORD -keypass:env DSH_NEXT_KEYSTORE_PASSWORD \
+            -dname 'CN=Disposable DSH Next build verification' -noprompt >/dev/null 2>&1
+          keytool -exportcert -alias dsh-next -keystore "$work/test.p12" -storetype PKCS12 \
+            -storepass:env DSH_NEXT_KEYSTORE_PASSWORD > "$work/test.der"
+          read -r fingerprint _ < <(sha256sum "$work/test.der")
+          read -r unsigned_digest _ < <(sha256sum "$unsigned")
+          DSH_NEXT_KEYSTORE_B64=$(base64 -w0 "$work/test.p12")
+          # Exercise the actual signing script in a disposable source copy.
+          # The real APK and checked-out production certificate pin are untouched.
+          fixture="$work/fixture"
+          mkdir -p "$fixture"
+          cp -a host_candidate "$fixture/"
+          pin="$fixture/host_candidate/p50_original_arm64_node/android/com/dsh/android/p50/P50OriginalNodeFixedChild.java"
+          signer="$fixture/host_candidate/engine_runtime/sign_standalone.sh"
+          sed -Ei 's/(STANDALONE_CERTIFICATE=)"[a-f0-9]*";/\1"1111111111111111111111111111111111111111111111111111111111111111";/' "$pin"
+          if bash "$signer" "$unsigned" "$work/rejected.apk" "$tools" "$unsigned_digest" > "$work/wrong-signer.log" 2>&1; then
+            echo STANDALONE_WRONG_SIGNER=ACCEPTED; exit 1
+          fi
+          grep -Fq NEXT_RELEASE_KEYSTORE_CERTIFICATE_MISMATCH "$work/wrong-signer.log"
+          test ! -e "$work/rejected.apk"
+          echo STANDALONE_WRONG_SIGNER=DENY
+          sed -Ei "s/(STANDALONE_CERTIFICATE=)\"[a-f0-9]*\";/\1\"$fingerprint\";/" "$pin"
+          bash "$signer" "$unsigned" "$signed" "$tools" "$unsigned_digest"
+          unset DSH_NEXT_KEYSTORE_PASSWORD DSH_NEXT_KEYSTORE_B64
+          echo STANDALONE_V139_SIGNING_CONTROL=EPHEMERAL_NOT_RELEASE
+          echo STANDALONE_V139_ANDROID_INSTALL_AND_UPGRADE=NOT_TESTED
+
+          candidate="$RUNNER_TEMP/dsh-next-candidate"
+          mkdir -m 700 "$candidate"
+          cp "$unsigned" "$candidate/DSH-Next-v139-unsigned.apk"
+          (
+            cd "$candidate"
+            sha256sum DSH-Next-v139-unsigned.apk > SHA256SUMS
+            {
+              printf 'SOURCE_SHA=%s\n' "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+              printf '%s\n' 'PACKAGE=com.dsh.android.next' 'ABI=arm64-v8a' 'VERSION_CODE=139' 'SIGNING=UNSIGNED' 'STANDALONE_V139=BLOCKED'
+              java -version 2>&1
+              python --version
+              apktool --version
+              "$tools/d8" --version
+              sha256sum "$tools/lib/d8.jar" "$ANDROID_HOME/platforms/android-35/android.jar"
+              python - <<'PYTHON'
+          from hashlib import sha256
+          from zipfile import ZipFile
+          tree = sha256()
+          with ZipFile("DSH-Next-v139-unsigned.apk") as archive:
+              for name in sorted(archive.namelist()):
+                  with archive.open(name) as member:
+                      digest = sha256()
+                      for block in iter(lambda: member.read(1048576), b""):
+                          digest.update(block)
+                  tree.update(name.encode() + b"\0" + digest.digest())
+                  if name in ("classes.dex", "classes2.dex", "classes3.dex", "AndroidManifest.xml"):
+                      print(name, digest.hexdigest())
+          print("APK_CONTENT_TREE_SHA256=" + tree.hexdigest())
+          PYTHON
+            } | tee SOURCE.txt
+          )
+      - name: Retain unsigned full application for independent verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DSH-Next-v139-unsigned-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/dsh-next-candidate/DSH-Next-v139-unsigned.apk
+            ${{ runner.temp }}/dsh-next-candidate/SHA256SUMS
+            ${{ runner.temp }}/dsh-next-candidate/SOURCE.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
