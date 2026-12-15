@@ -1,0 +1,200 @@
+name: DSH original signing material verify (no APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_workflow_sha:
+        description: "Exact 40-character reviewed tip of protected main"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: dsh-original-material-verify
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    if: >-
+      github.repository == 'u2584604327-a11y/dshe' &&
+      github.repository_id == '1437863462' &&
+      github.actor_id == '250471453' &&
+      github.actor == github.triggering_actor &&
+      github.run_attempt == 1 &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Require reviewed main and independent environment review rules
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() { echo 'POLICY=FAIL'; exit 1; }
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]] || fail
+          base="repos/$GITHUB_REPOSITORY"
+          main_now=$(gh api "$base/branches/main" 2>/dev/null) || fail
+          jq -e --arg sha "$REVIEWED_SHA" '.protected == true and .commit.sha == $sha' <<<"$main_now" >/dev/null || fail
+          policy=$(gh api "$base/environments/dsh-browser-release" 2>/dev/null) || fail
+          jq -e --argjson owner "$GITHUB_ACTOR_ID" '
+            .can_admins_bypass == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            (.protection_rules | any(.type == "required_reviewers" and .prevent_self_review == true and
+              (.reviewers | any(.type == "User" and (.reviewer.id | type) == "number" and .reviewer.id != $owner))))
+          ' <<<"$policy" >/dev/null || fail
+          refs=$(gh api "$base/environments/dsh-browser-release/deployment-branch-policies" 2>/dev/null) || fail
+          jq -e '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "main"' <<<"$refs" >/dev/null || fail
+          echo 'POLICY=PASS'
+
+  verify:
+    needs: policy
+    if: needs.policy.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: dsh-browser-release
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require actual independent approval for this run (no signing secrets)
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() { echo 'APPROVAL=FAIL'; exit 1; }
+          base="repos/$GITHUB_REPOSITORY"
+          main_now=$(gh api "$base/branches/main" 2>/dev/null) || fail
+          jq -e --arg sha "$REVIEWED_SHA" '.protected == true and .commit.sha == $sha' <<<"$main_now" >/dev/null || fail
+          policy=$(gh api "$base/environments/dsh-browser-release" 2>/dev/null) || fail
+          reviewer_ids=$(jq -ce --argjson owner "$GITHUB_ACTOR_ID" '
+            select(.can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true) |
+            [.protection_rules[] | select(.type == "required_reviewers" and .prevent_self_review == true) | .reviewers[] |
+              select(.type == "User" and (.reviewer.id | type) == "number" and .reviewer.id != $owner) | .reviewer.id] |
+            select(length > 0)
+          ' <<<"$policy") || fail
+          refs=$(gh api "$base/environments/dsh-browser-release/deployment-branch-policies" 2>/dev/null) || fail
+          jq -e '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "main"' <<<"$refs" >/dev/null || fail
+          review=$(gh api "$base/actions/runs/$GITHUB_RUN_ID/approvals" 2>/dev/null) || fail
+          jq -e --argjson ids "$reviewer_ids" '
+            any(.state == "approved" and any(.environments[]; .name == "dsh-browser-release") and
+                (.user.id as $u | $ids | index($u) != null))
+          ' <<<"$review" >/dev/null || fail
+          echo 'APPROVAL=PASS'
+
+      - name: Verify key material in memory, without signing or uploading
+        shell: bash
+        env:
+          MATERIAL_P12: ${{ secrets.DSH_SIGNING_P12_BASE64 }}
+          MATERIAL_STORE_PASSWORD: ${{ secrets.DSH_SIGNING_STORE_PASSWORD }}
+          MATERIAL_KEY_ALIAS: ${{ secrets.DSH_SIGNING_KEY_ALIAS }}
+          MATERIAL_KEY_PASSWORD: ${{ secrets.DSH_SIGNING_KEY_PASSWORD }}
+          MATERIAL_CERT_HASH: ${{ secrets.DSH_SIGNING_CERT_SHA256 }}
+          MATERIAL_FILE_HASH: ${{ secrets.DSH_SIGNING_P12_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/dsh-verify.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          cat >"$work/VerifyOriginal.java" <<'JAVA'
+          import java.io.ByteArrayInputStream;
+          import java.security.Key;
+          import java.security.KeyStore;
+          import java.security.MessageDigest;
+          import java.security.cert.X509Certificate;
+          import java.security.interfaces.RSAPrivateKey;
+          import java.security.interfaces.RSAPublicKey;
+          import java.util.Arrays;
+          import java.util.Base64;
+          import java.util.HexFormat;
+          import java.util.regex.Pattern;
+
+          public final class VerifyOriginal {
+              private static final String ALIAS = "dsh-browser-fixed";
+              private static final String CERT = "90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8";
+              private static final Pattern HASH = Pattern.compile("[a-f0-9]{64}");
+              private static String required(String key) {
+                  String value = System.getenv(key);
+                  if (value == null || value.isEmpty()) throw new IllegalArgumentException();
+                  return value;
+              }
+              private static byte[] hash(byte[] bytes) throws Exception {
+                  return MessageDigest.getInstance("SHA-256").digest(bytes);
+              }
+              private static boolean equalsHash(String expected, byte[] bytes) throws Exception {
+                  return HASH.matcher(expected).matches() &&
+                      MessageDigest.isEqual(HexFormat.of().parseHex(expected), hash(bytes));
+              }
+              public static void main(String[] args) {
+                  String gate = "INPUTS";
+                  byte[] material = null;
+                  char[] storePass = null;
+                  char[] keyPass = null;
+                  int result = 1;
+                  try {
+                      String encoded = required("MATERIAL_P12");
+                      String alias = required("MATERIAL_KEY_ALIAS");
+                      String certHash = required("MATERIAL_CERT_HASH");
+                      String fileHash = required("MATERIAL_FILE_HASH");
+                      storePass = required("MATERIAL_STORE_PASSWORD").toCharArray();
+                      keyPass = required("MATERIAL_KEY_PASSWORD").toCharArray();
+                      if (!ALIAS.equals(alias) || !CERT.equals(certHash) || !HASH.matcher(fileHash).matches() ||
+                          encoded.length() > 262144) throw new IllegalArgumentException();
+                      gate = "BASE64";
+                      material = Base64.getDecoder().decode(encoded);
+                      if (material.length == 0) throw new IllegalArgumentException();
+                      gate = "P12_SHA256";
+                      if (!equalsHash(fileHash, material)) throw new IllegalArgumentException();
+                      System.out.println("P12_SHA256=PASS");
+                      gate = "STORE_UNLOCK";
+                      KeyStore ks = KeyStore.getInstance("PKCS12");
+                      ks.load(new ByteArrayInputStream(material), storePass);
+                      System.out.println("STORE_UNLOCK=PASS");
+                      gate = "KEY_ALIAS";
+                      if (ks.size() != 1 || !ks.isKeyEntry(ALIAS)) throw new IllegalArgumentException();
+                      gate = "CERTIFICATE_PIN";
+                      if (!(ks.getCertificate(ALIAS) instanceof X509Certificate leaf) ||
+                          !equalsHash(CERT, leaf.getEncoded())) throw new IllegalArgumentException();
+                      System.out.println("CERTIFICATE_PIN=PASS");
+                      gate = "KEY_UNLOCK_MATCH";
+                      Key key = ks.getKey(ALIAS, keyPass);
+                      if (!(key instanceof RSAPrivateKey priv) || !(leaf.getPublicKey() instanceof RSAPublicKey pub) ||
+                          !priv.getModulus().equals(pub.getModulus())) throw new IllegalArgumentException();
+                      System.out.println("KEY_UNLOCK_MATCH=PASS");
+                      result = 0;
+                  } catch (Exception failure) {
+                      System.out.println(gate + "=FAIL");
+                  } finally {
+                      if (material != null) Arrays.fill(material, (byte) 0);
+                      if (storePass != null) Arrays.fill(storePass, '\0');
+                      if (keyPass != null) Arrays.fill(keyPass, '\0');
+                  }
+                  System.exit(result);
+              }
+          }
+          JAVA
+          # No repository checkout or product code. Java source and stdout are the only files.
+          java_bin="$JAVA_HOME_17_X64/bin/java"
+          test -x "$java_bin" || { echo 'JAVA17=FAIL'; exit 1; }
+          status=0
+          "$java_bin" "$work/VerifyOriginal.java" >"$work/status" 2>/dev/null || status=$?
+          grep -Ex '(P12_SHA256|STORE_UNLOCK|CERTIFICATE_PIN|KEY_UNLOCK_MATCH|INPUTS|BASE64|KEY_ALIAS)=(PASS|FAIL)' "$work/status" || true
+          if [[ "$status" == 0 ]] &&
+            grep -Fxq 'P12_SHA256=PASS' "$work/status" &&
+            grep -Fxq 'STORE_UNLOCK=PASS' "$work/status" &&
+            grep -Fxq 'CERTIFICATE_PIN=PASS' "$work/status" &&
+            grep -Fxq 'KEY_UNLOCK_MATCH=PASS' "$work/status"; then
+            echo 'MATERIAL_VERIFY_ONLY=PASS'
+          else
+            echo 'MATERIAL_VERIFY_ONLY=FAIL'; exit 1
+          fi
