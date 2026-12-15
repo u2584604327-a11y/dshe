@@ -17,6 +17,7 @@ case "${V139_STAGE_ORIGINAL_WORKER:-0}:${V139_STAGE_STANDALONE_WORKER:-0}:${V139
     *) echo 'V139_EXCLUSIVE_WORKER_REQUIRED' >&2; exit 1 ;;
 esac
 decoder=(apktool)
+decode_args=()
 if test "$workspace" = 1; then
     if test -z "${NEXT_APKTOOL:-}"; then
         NEXT_APKTOOL="$DIR/apktool-2.7.0.jar"
@@ -25,8 +26,13 @@ if test "$workspace" = 1; then
     fi
     printf '%s  %s\n' c11b5eb518d9ac2ab18e959cbe087499079072b04d567cdcae5ceb447f9a7e7d "$NEXT_APKTOOL" | sha256sum -c
     decoder=(java -jar "$NEXT_APKTOOL")
+    if test "${V139_STAGE_UPGRADE_WORKER:-0}" = 1; then
+        # Do not read or update the developer's global Apktool framework cache.
+        mkdir "$DIR/apktool-framework"
+        decode_args=(--frame-path "$DIR/apktool-framework")
+    fi
 fi
-"${decoder[@]}" d -f -r --force-manifest "$signed" -o "$DIR/owned"
+"${decoder[@]}" d -f -r --force-manifest "${decode_args[@]}" "$signed" -o "$DIR/owned"
 python3 -B host_candidate/p40_exact_trampoline.py patch "$signed" "$DIR/owned" --report "$DIR/owned-p40.json"
 python3 -B host_candidate/p47_no_fallback/p47_gate.py patch "$DIR/owned"
 python3 -B host_candidate/engine_runtime/original_startup_diagnostics.py "$signed" "$DIR/owned" --owner-bound
