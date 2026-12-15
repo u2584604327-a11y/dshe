@@ -18,7 +18,7 @@ PINNED = {
   "host_candidate/p184_verified_child_receipt/src/com/dsh/android/p68/P184ChildStartReceipt.java":
     "3dac8177db81cb48ec85612b6eb31ff61ed4ee98",
   "host_candidate/p68_android_binder/android/com/dsh/android/p68/P68AndroidBinderIntake.java":
-    "863426552f2af31ff175b5fb548167e5e494c46a",
+    "7a07a3cf728842592d0f4a050916a6aa5fe5483e",  # 97d426b8; reviewed transport outcome only (see README).
   "host_candidate/p75_engine_rendezvous/src/com/dsh/android/p75/P75EngineStartRendezvous.java":
     "9a476e4254918c56377f5fe0bd30fea2326b653c",
 }
@@ -85,6 +85,12 @@ def main():
     p68=src("P68AndroidBinderIntake.java")
     count(p68,"int sender=msg.sendingUid;")
     count(p68,"childInput.write(bytes,0,count);childInput.flush();")
+    # Preserve ordinary EOF and child-close reporting without changing who can revoke the worker.
+    count(p68,"if(count<0){reason=StdinTermination.HOST_EOF;return;}")
+    count(p68,"reason=StdinTermination.HOST_READ_ERROR;onSourceFailure.run();return;")
+    count(p68,"?StdinTermination.CHILD_STDIN_CLOSED:StdinTermination.CHILD_STDIN_IO;")
+    require(p68.count("onSourceFailure.run()")==1,"P68_CANCELLATION_ONLY_ON_TRANSPORT_READ_FAILURE")
+    count(p68,"terminal.accept(reason);")
     count(p68,"msg.what==P53StartOrder.CHILD_STARTED && p184OwnerEpoch>0")
     p75=src("P75EngineStartRendezvous.java")
     count(p75,"armForVerifiedChildReceipt(")

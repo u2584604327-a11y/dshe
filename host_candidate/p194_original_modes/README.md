@@ -16,6 +16,12 @@ These are NOT unforgeable Android platform credentials. Only a future trusted ex
 
 audit_exact_sources.py pins exact existing Git blob SHAs for P35/P47/P149/P150/P68/P75/P184; checks source callsite modes, original Process/latch/state lifecycle edges, P149 HMAC fields and real framework Message.sendingUid receipt checks. It is a SOURCE ONLY audit, not a fresh original APK binary examination. P143/P47 real original-derived DEX CI provides independent earlier binary route proof.
 
+### Reviewed P68 transport revision
+
+The previous P68 lock `863426552f2af31ff175b5fb548167e5e494c46a` corresponds to `0b725316830cee954257166bf027e4cda30bb83b` (parent of the transport fix). Commit [97d426b8530fc0166eab45785c8da658e14c67a8](https://github.com/u2584604327-a11y/dshe/commit/97d426b8530fc0166eab45785c8da658e14c67a8) intentionally added a bounded report for stdin termination. Its P68 blob `7a07a3cf728842592d0f4a050916a6aa5fe5483e` is unchanged at v139 candidate baseline `492cc1a90ce9059a3b45517b6bd07783377a03ab`. The P68 delta is confined to the WorkerPipes input relay and status reporting. Sender and one-use receipt checks were not changed. Keep a single exact pin; an arbitrary or historical blob does not pass.
+
+In addition to the existing flush and receipt assertions, the source preflight checks that ordinary EOF is distinguished from transport failure, child-side closure does not invoke the transport cancellation callback, and the termination status is reported. The existing P68 JVM/host runtime tests provide separate behavioral evidence; this P194 audit still does not launch Android or Node.
+
 Offline command: bash host_candidate/p194_original_modes/run_java8.sh. Runs P149 HMAC negatives, P182/P183 typed original-gate denies, P194 builder/owner/one-shot negatives and pinned source contract. It never launches Node, arbitrary programs or HTTP, never accesses account data or handles website challenges.
 
 ## Blockers and disclaimer
