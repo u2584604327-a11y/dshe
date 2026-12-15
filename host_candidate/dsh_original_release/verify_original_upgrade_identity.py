@@ -9,6 +9,9 @@ from pathlib import Path
 
 PACKAGE = "com.dsh.android"
 EXPECTED_CERTIFICATE = "90072b7de43e96999be92d99869ce5e5b7639b5f2449417b99a1790831b60ff8"
+# v138 ships its ARM64 runtime as assets, not in lib/. This is the only
+# historical build permitted to use the v2-only baseline profile.
+PINNED_V138 = "3ca56655d79afc57431636e340823e7071bc830615ca615c485b0b9a30b6e3e5"
 HASH = re.compile(r"[0-9a-f]{64}")
 MAX_APK_BYTES = 750 * 1024 * 1024
 
@@ -37,20 +40,29 @@ def check_badging(data, version):
     packages = re.findall(r"^package: name='([^']+)' versionCode='(\d+)' versionName='[^']*'", data, re.M)
     require(packages == [(PACKAGE, str(version))], "PACKAGE_VERSION")
     native = re.findall(r"^native-code:\s*([^\r\n]+)$", data, re.M)
-    require(len(native) == 1 and "'arm64-v8a'" in native[0].split(), "ARM64")
+    if version == 138:
+        require(not native, "V138_ASSET_LAYOUT")
+    else:
+        require(version == 139 and native == ["'arm64-v8a'"], "ARM64")
 
-def check_signer(data):
+def check_signer(data, version=139):
     counts = re.findall(r"^Number of signers: (\d+)\s*$", data, re.M)
     fingerprints = re.findall(r"^Signer #(\d+) certificate SHA-256 digest: ([a-f0-9]{64})\s*$", data, re.M)
     require(counts == ["1"] and fingerprints == [("1", EXPECTED_CERTIFICATE)], "ORIGINAL_CERTIFICATE")
-    require(re.search(r"^Verified using v2 scheme .*: true\s*$", data, re.M) and
-            re.search(r"^Verified using v3(?: scheme|\.0 scheme).*: true\s*$", data, re.M),
-            "APK_V2_V3")
+    v2 = re.findall(r"^Verified using v2 scheme [^\r\n]*: (true|false)\s*$", data, re.M)
+    v3 = re.findall(r"^Verified using v3(?:\.0)? scheme [^\r\n]*: (true|false)\s*$", data, re.M)
+    if version == 138:
+        require(v2 == ["true"] and v3 == ["false"], "APK_V138_V2_ONLY")
+    else:
+        require(version == 139 and v2 == ["true"] and v3 == ["true"], "APK_V2_V3")
 
 def verify(build_tools, apk, reviewed_digest, version):
+    require(version in (138, 139), "PACKAGE_VERSION")
+    if version == 138:
+        require(reviewed_digest == PINNED_V138, "PINNED_V138")
     require(HASH.fullmatch(reviewed_digest) is not None and sha256(apk) == reviewed_digest, "REVIEWED_APK_SHA256")
     check_badging(tool([str(build_tools / "aapt"), "dump", "badging", str(apk)]), version)
-    check_signer(tool([str(build_tools / "apksigner"), "verify", "--verbose", "--print-certs", str(apk)]))
+    check_signer(tool([str(build_tools / "apksigner"), "verify", "--verbose", "--print-certs", str(apk)]), version)
     if version == 139:
         tool([str(build_tools / "zipalign"), "-c", "-P", "16", "4", str(apk)])
     require(sha256(apk) == reviewed_digest, "APK_CHANGED")
@@ -68,8 +80,10 @@ def main():
     except Denied as refusal:
         print("ORIGINAL_APK_IDENTITY=FAIL:", refusal, file=sys.stderr)
         return 1
-    print("ORIGINAL_PACKAGE_VERSION_CERTIFICATES_AND_ABI=PASS")
-    if not args.historical_baseline:
+    if args.historical_baseline:
+        print("PINNED_V138_PACKAGE_AND_V2_CERTIFICATE=PASS")
+    else:
+        print("ORIGINAL_PACKAGE_VERSION_CERTIFICATES_AND_ABI=PASS")
         print("ORIGINAL_CANDIDATE_ALIGNMENT=PASS_STATIC")
     print("ANDROID_DEVICE_INSTALL_AND_DATA_RESTORE=NOT_ATTESTED")
     return 0

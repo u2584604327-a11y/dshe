@@ -20,3 +20,5 @@
 
 - 工作流分支/审批与材料回归使用合成配置及一次性合成 PKCS#12；从不读取本机真实证书。`JAVA_HOME_17_X64` 或 `JAVA_HOME` 指向可信 JDK 17，再从本目录运行 `python3 test_verify_workflow.py`（需要 Python 3.11+、PyYAML、jq）。默认读取本提案工作流，可用 `DSH_VERIFY_WORKFLOW` 指定检出中的同一文件。
 - `python3 -m unittest test_original_upgrade_identity` 使用模拟 Android 工具输出，不能冒充实际 v139 APK 已构建或验签。
+
+- `--historical-baseline` 只允许已核对的原始 v138 APK 完整 SHA-256。该版本是 v2 单签名、ARM64 运行库位于 assets，aapt 没有 native-code 行；此历史模式不能用来验收 v139。v139 仍须是原包、原证书、唯一 ARM64 ABI、v2 和 v3 全通过，并检查 16 KiB 对齐。

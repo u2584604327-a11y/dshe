@@ -26,7 +26,29 @@ class IdentityTests(unittest.TestCase):
     def test_v138_not_a_v139_candidate(self):
         with self.assertRaisesRegex(gate.Denied,'PACKAGE_VERSION'):
             gate.check_badging(badging(version=138),139)
-        gate.check_badging(badging(version=138),138)
+        gate.check_badging(badging(version=138).splitlines()[0],138)
+    def test_pinned_v138_historical_profile(self):
+        with patch.object(gate,'sha256',return_value=gate.PINNED_V138), patch.object(gate,'tool',
+                side_effect=[badging(version=138).splitlines()[0],signer(v3='false')]) as calls:
+            gate.verify(Path('/tools'),Path('/baseline.apk'),gate.PINNED_V138,138)
+            self.assertEqual(calls.call_count,2)
+    def test_historical_profile_requires_exact_baseline(self):
+        with patch.object(gate,'tool') as calls:
+            with self.assertRaisesRegex(gate.Denied,'PINNED_V138'):
+                gate.verify(Path('/tools'),Path('/fake.apk'),'a'*64,138)
+            calls.assert_not_called()
+    def test_v138_never_admits_nonmatching_layout(self):
+        with self.assertRaisesRegex(gate.Denied,'V138_ASSET_LAYOUT'):
+            gate.check_badging(badging(version=138),138)
+        with self.assertRaisesRegex(gate.Denied,'APK_V138_V2_ONLY'):
+            gate.check_signer(signer(v2='false',v3='false'),138)
+    def test_missing_and_mixed_abi_rejected_for_v139(self):
+        for text in (badging().splitlines()[0],badging(abi="arm64-v8a' 'x86_64")):
+            with self.assertRaisesRegex(gate.Denied,'ARM64'):
+                gate.check_badging(text,139)
+    def test_duplicate_v3_record_is_not_authority(self):
+        with self.assertRaisesRegex(gate.Denied,'APK_V2_V3'):
+            gate.check_signer(signer()+signer().splitlines()[1]+'\n')
     def test_arm64(self):
         with self.assertRaisesRegex(gate.Denied,'ARM64'):
             gate.check_badging(badging(abi='x86_64'),139)
