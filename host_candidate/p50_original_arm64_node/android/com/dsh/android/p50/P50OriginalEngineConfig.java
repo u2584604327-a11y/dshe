@@ -53,7 +53,7 @@ public final class P50OriginalEngineConfig implements AutoCloseable {
 
   public static P50OriginalEngineConfig prepareNext(Context host,String session,long epoch)throws Exception {
     if(host==null||host.getApplicationContext()!=host||android.os.Process.isIsolated()||
-        !P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(host.getPackageName())||
+        !P50OriginalNodeFixedChild.workspaceIdentityProvisioned(host.getPackageName())||
         !host.getPackageName().equals(android.app.Application.getProcessName())||
         !"com.dsh.android.DshApplication".equals(host.getClass().getName())||
         session==null||!session.matches("[0-9a-f]{64}")||epoch<=0)

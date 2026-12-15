@@ -26,7 +26,7 @@ import java.util.concurrent.TimeoutException;
 
 /** The explicitly selected local workspace of the unlocked Next Android user. */
 final class NextLocalEngine {
-    static final String PACKAGE = "com.dsh.android.next";
+    static final String PACKAGE = WorkspaceBuild.PACKAGE;
     private static final ScheduledThreadPoolExecutor ACCOUNT_CHECKS = new ScheduledThreadPoolExecutor(1, task -> {
         Thread thread = new Thread(task, "dsh-next-platform-profile-check");
         thread.setDaemon(true);
@@ -76,7 +76,7 @@ final class NextLocalEngine {
             account.currentToken();
         }
         Path parent = app.getNoBackupFilesDir().toPath().toRealPath();
-        String name = account == null ? "next-local-workspace-v1" : "next-account-v1-" + account.accountScope;
+        String name = WorkspaceBuild.PRIVATE_PREFIX + (account == null ? "-local-workspace-v1" : "-account-v1-" + account.accountScope);
         Path root = parent.resolve(name);
         try {
             Files.createDirectory(root, PosixFilePermissions.asFileAttribute(
@@ -92,7 +92,7 @@ final class NextLocalEngine {
 
     /** Local web storage uses an origin including the port. Never give one to a different space. */
     private static synchronized int originPort(Context app, String account) throws IOException {
-        SharedPreferences origins = app.getSharedPreferences("dsh_next_workspace_origins", Context.MODE_PRIVATE);
+        SharedPreferences origins = app.getSharedPreferences("dsh_" + WorkspaceBuild.PRIVATE_PREFIX + "_workspace_origins", Context.MODE_PRIVATE);
         String entry = account == null ? null : "account_" + account;
         int assigned = entry == null ? 0 : origins.getInt(entry, 0);
         if (assigned != 0) {

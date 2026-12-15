@@ -26,7 +26,7 @@ import java.util.Arrays;
 
 /** Host-only durable grant. Android's per-app Keystore key never leaves the device. */
 final class NextAccountVault {
-    private static final String ALIAS = "dsh-next-platform-grant-v1";
+    private static final String ALIAS = "dsh-" + WorkspaceBuild.PRIVATE_PREFIX + "-platform-grant-v1";
     private static final String STORE = "AndroidKeyStore";
 
     static final class Invalid extends IOException {
@@ -115,7 +115,7 @@ final class NextAccountVault {
     }
 
     private static Path location(Context app) throws IOException {
-        return app.getNoBackupFilesDir().toPath().toRealPath().resolve("next-platform-grant-v1");
+        return app.getNoBackupFilesDir().toPath().toRealPath().resolve(WorkspaceBuild.PRIVATE_PREFIX + "-platform-grant-v1");
     }
 
     private static long serial(Context app) throws IOException {

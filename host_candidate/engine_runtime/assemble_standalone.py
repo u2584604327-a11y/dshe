@@ -122,12 +122,14 @@ def active_config_bootstrap(original):
     return source.encode()
 
 
-def assemble(original, staged, output, build_tools):
+def assemble(original, staged, output, build_tools, *, upgrade=False):
+    # Never feed this opt-in target to Next's signing or certificate checks.
+    prefix = 'ORIGINAL_UPGRADE' if upgrade else 'STANDALONE'
     if node_stage.hash_file(original) != node_stage.ORIGINAL_APK_SHA:
         raise ValueError('STANDALONE_V138_SOURCE_HASH')
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
-    worker = staged / 'standalone-worker'
+    worker = staged / ('upgrade-worker' if upgrade else 'standalone-worker')
     manifest = (worker / 'AndroidManifest.axml').read_bytes()
     bootstrap=build(original,model=True)
     supervisor=SUPERVISOR.read_text()
@@ -179,12 +181,16 @@ def assemble(original, staged, output, build_tools):
                         **{lib['alias']: lib['sha256'] for lib in node_lock['libs']}}.items():
                     if node_stage.hash_bytes(apk.read('lib/arm64-v8a/' + member)) != expected:
                         raise ValueError('STANDALONE_ADDED_ELF_DRIFT')
-            require_package(aligned, build_tools)
+            if upgrade:
+                from verify_upgrade import verify_unsigned
+                verify_unsigned(original, aligned, build_tools)
+            else:
+                require_package(aligned, build_tools)
             # Atomic publish without overwriting another staged artifact.
             output.hardlink_to(aligned)
-    print('STANDALONE_V139_UNSIGNED_APK_SHA256=' + node_stage.hash_file(output))
-    print('STANDALONE_V139_MODEL_BOOTSTRAP_SHA256=' + hashlib.sha256(extras['assets/engine-next-main.mjs']).hexdigest())
-    print('STANDALONE_V139=BLOCKED')
+    print(prefix + '_V139_UNSIGNED_APK_SHA256=' + node_stage.hash_file(output))
+    print(prefix + '_V139_MODEL_BOOTSTRAP_SHA256=' + hashlib.sha256(extras['assets/engine-next-main.mjs']).hexdigest())
+    print(prefix + '_V139=BLOCKED')
 
 
 if __name__ == '__main__':
@@ -193,6 +199,9 @@ if __name__ == '__main__':
     build_parser = modes.add_parser('assemble')
     for name in ('original','staged','output','build_tools'):
         build_parser.add_argument(name, type=Path)
+    upgrade_parser = modes.add_parser('assemble-upgrade')
+    for name in ('original','staged','output','build_tools'):
+        upgrade_parser.add_argument(name, type=Path)
     verify_parser = modes.add_parser('verify-signed')
     for name in ('unsigned','signed','build_tools'):
         verify_parser.add_argument(name, type=Path)
@@ -201,6 +210,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.mode == 'assemble':
         assemble(args.original, args.staged, args.output, args.build_tools)
+    elif args.mode == 'assemble-upgrade':
+        assemble(args.original, args.staged, args.output, args.build_tools, upgrade=True)
     elif args.mode == 'verify-signed':
         verify_signed(args.unsigned, args.signed, args.build_tools, args.certificate_sha256)
     else:

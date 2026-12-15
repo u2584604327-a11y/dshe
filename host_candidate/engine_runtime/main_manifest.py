@@ -46,6 +46,29 @@ def original_worker_manifest(source):
     return ET.tostring(root,encoding='utf-8',xml_declaration=True)
 
 
+def upgrade_worker_manifest(source):
+    """Preserve original UID scope, components and authorities. Never rename a Next manifest."""
+    root = ET.fromstring(original_worker_manifest(source))
+    app = root.find('application')
+    require(app.get(A+'allowBackup') == 'false' and app.get(A+'extractNativeLibs') == 'true'
+            and A+'process' not in app.attrib and A+'taskAffinity' not in app.attrib,
+            'UPGRADE_APPLICATION_SCOPE')
+    for component in app:
+        name = component.get(A+'name', '')
+        if name.startswith('.'):
+            name = ORIGINAL_PACKAGE + name
+        require(name != STANDALONE_SETTINGS, 'UPGRADE_SETTINGS_COLLISION')
+    # Apktool 2.7.0 uses an older framework table and decodes the original
+    # 0x40000000 flag as "". Only the exact v138 service has that value.
+    engine = [s for s in app.findall('service') if s.get(A+'name') == 'com.dsh.android.EngineService']
+    require(len(engine) == 1 and engine[0].get(A+'foregroundServiceType') in ('', 'specialUse'),
+            'UPGRADE_ENGINE_FOREGROUND_SERVICE')
+    engine[0].set(A+'foregroundServiceType', 'specialUse')
+    ET.SubElement(app,'activity',{A+'name':STANDALONE_SETTINGS,A+'exported':'false',
+                                  A+'directBootAware':'false'})
+    return ET.tostring(root,encoding='utf-8',xml_declaration=True)
+
+
 def standalone_worker_manifest(source):
     root=ET.fromstring(original_worker_manifest(source))
     app=root.find('application')
@@ -118,7 +141,7 @@ def verify_apk(path):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode',choices=['inject','verify','stage-original-worker','stage-standalone-worker'])
+    parser.add_argument('mode',choices=['inject','verify','stage-original-worker','stage-standalone-worker','stage-upgrade-worker'])
     parser.add_argument('target',type=Path)
     parser.add_argument('--output',type=Path)
     args=parser.parse_args()
@@ -127,6 +150,7 @@ if __name__=='__main__':
     else:
         if args.output is None:parser.error('--output is required to stage the original worker')
         transform_worker=standalone_worker_manifest if args.mode=='stage-standalone-worker' else original_worker_manifest
+        if args.mode=='stage-upgrade-worker':transform_worker=upgrade_worker_manifest
         contents=transform_worker(args.target.read_bytes())
         with args.output.open('xb') as target:
             target.write(contents)

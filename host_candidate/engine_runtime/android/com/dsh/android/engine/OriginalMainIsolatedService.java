@@ -29,7 +29,7 @@ public final class OriginalMainIsolatedService extends Service {
           if(claimed==null||!claimed.matches("[0-9a-f]{64}")||generation<=0||issued<=0||
               now<issued||now-issued>12000||data.getLong("request_seq")!=1||message.replyTo==null)
             throw new SecurityException("HTTP_TEST_ONE_USE_LEASE");
-          if(data.containsKey("mode")&&((mode!=FRESH_CONFIG&&mode!=ACTIVE_CONFIG&&mode!=BACKUP_PREVIEW)||!P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(getPackageName())))
+          if(data.containsKey("mode")&&((mode!=FRESH_CONFIG&&mode!=ACTIVE_CONFIG&&mode!=BACKUP_PREVIEW)||!P50OriginalNodeFixedChild.workspaceIdentityProvisioned(getPackageName())))
             throw new SecurityException("WORKER_MODE_REQUIRED");
           config=mode==FRESH_CONFIG||mode==ACTIVE_CONFIG||mode==BACKUP_PREVIEW;
           pipes=WorkerPipes.receive(data.getBundle("process_pipes"),message.sendingUid,hostUid);
@@ -58,7 +58,7 @@ public final class OriginalMainIsolatedService extends Service {
           receipt.putString("session",session);
           receipt.putLong("epoch",epoch);
           receipt.putLong("request_seq",requestSeq);
-          if(P50OriginalNodeFixedChild.STANDALONE_PACKAGE.equals(getPackageName())){
+          if(P50OriginalNodeFixedChild.workspaceIdentityProvisioned(getPackageName())){
             byte[] environment=child.liveNextEnvironment();
             if(environment==null){stopChild();return;}
             receipt.putByteArray("launch_env_sha256",environment);

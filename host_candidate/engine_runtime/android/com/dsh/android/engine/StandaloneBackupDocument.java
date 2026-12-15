@@ -27,7 +27,7 @@ final class StandaloneBackupDocument {
     static StandaloneBackupImport.Prepared prepare(Context context, Uri selected, DurableSessionSnapshot owner)
             throws IOException {
         Context app=context.getApplicationContext();
-        if(app==null||!"com.dsh.android.next".equals(app.getPackageName())||Process.isIsolated()||
+        if(app==null||!WorkspaceBuild.PACKAGE.equals(app.getPackageName())||Process.isIsolated()||
                 Looper.myLooper()==Looper.getMainLooper()||selected==null||!"content".equals(selected.getScheme())||
                 app.checkUriPermission(selected,Process.myPid(),Process.myUid(),Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         !=PackageManager.PERMISSION_GRANTED)throw new IOException("NEXT_IMPORT_PICKED_DOCUMENT_REQUIRED");

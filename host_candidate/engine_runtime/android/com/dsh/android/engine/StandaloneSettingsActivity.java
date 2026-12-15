@@ -63,7 +63,7 @@ public final class StandaloneSettingsActivity extends Activity {
             NextLocalEngine.requireHost(context);
             context.startActivity(new Intent(context, StandaloneSettingsActivity.class));
         } catch (IOException | RuntimeException denied) {
-            Toast.makeText(context, "当前安装无法验证 DSH Next 身份", Toast.LENGTH_LONG).show();
+            Toast.makeText(context, "当前安装无法验证 " + WorkspaceBuild.DISPLAY + " 身份", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -76,6 +76,12 @@ public final class StandaloneSettingsActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(20 * getResources().getDisplayMetrics().density);
         content.setPadding(padding, padding, padding, padding);
+        if (WorkspaceBuild.ORIGINAL) {
+            TextView migration = new TextView(this);
+            migration.setText("这里使用独立的受保护工作区，不会自动导入 v138 数据。"
+                    + "原有账号和设置保留在原位置。请重新授权登录，或选择备份，预览后再导入会话和文件。");
+            content.addView(migration);
+        }
         engineStatus = new TextView(this);
         content.addView(engineStatus);
         accountStatus = new TextView(this);

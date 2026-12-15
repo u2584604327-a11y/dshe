@@ -174,15 +174,22 @@ public final class P50OriginalNodeFixedChild {
     verifyReleaseArchive(context);
     P50OriginalNodeFixedChild result=new P50OriginalNodeFixedChild(context,authenticatedHost,session);
     result.modulePipes=pipes;result.httpServices=true;result.webMainTest=true;
-    result.standaloneMain=STANDALONE_PACKAGE.equals(context.getPackageName());
+    result.standaloneMain=workspaceIdentityProvisioned(context.getPackageName());
     return result;
   }
 
-  /** Only the signed Next worker can run the existing fresh-profile config bootstrap. */
+  /** The reviewed workspace flavor is separate from the package-to-certificate map.
+   * Callers must still verifyReleaseArchive (worker) or installedBase (host). */
+  public static boolean workspaceIdentityProvisioned(String packageName) {
+    return com.dsh.android.engine.WorkspaceBuild.PACKAGE.equals(packageName)
+        &&releaseIdentityProvisioned(packageName);
+  }
+
+  /** Only a signed workspace worker can run the existing fresh-profile config bootstrap. */
   public static P50OriginalNodeFixedChild nextFreshDiagnostic(Context context,
       Messenger authenticatedHost,String session,WorkerPipes pipes) throws IOException {
     if(context==null||pipes==null||!Process.isIsolated()||Build.VERSION.SDK_INT<35||
-        !STANDALONE_PACKAGE.equals(context.getPackageName())||
+        !workspaceIdentityProvisioned(context.getPackageName())||
         context.getApplicationInfo().uid==Process.myUid())
       throw new SecurityException("P50_NEXT_CONFIG_WORKER_REQUIRED");
     verifyReleaseArchive(context);

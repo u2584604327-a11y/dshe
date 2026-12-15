@@ -14,7 +14,7 @@ final class NextGrantEnvelope {
     private static final byte VERSION = 1;
     private static final int IV = 12, TAG = 16, SCOPE = 64, MAX_TOKEN = 8192;
     static final int MAX_BYTES = 1 + IV + SCOPE + MAX_TOKEN + TAG;
-    private static final byte[] DOMAIN = ("DSH Next Platform grant v1\n" + NextAccountProtocol.ORIGIN)
+    private static final byte[] DOMAIN = (WorkspaceBuild.GRANT_DOMAIN + NextAccountProtocol.ORIGIN)
             .getBytes(StandardCharsets.US_ASCII);
 
     static final class Record {
