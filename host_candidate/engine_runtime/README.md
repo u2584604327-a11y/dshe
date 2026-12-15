@@ -462,6 +462,22 @@ owner access or privileged-tool permission. Generated Android YAML, other
 native/tool assets and dependency selection still need the original owner
 launch plan; this subset is not the complete production dependency closure.
 
+## Original v138 active-config profile smoke (no device)
+
+Use the exact published original v138 baseline and the pinned Node 26.4.0:
+
+```bash
+python3 -B host_candidate/engine_runtime/verify_original_config_profiles.py \
+  /path/to/v138.apk --node /path/to/node-v26.4.0
+```
+
+The utility verifies the complete sealed original resource tree and exercises
+the original v138 web renderer with two synthetic overlays. It verifies that
+the home patch and active web-profile patch independently change the expected
+byte count, repeated input is stable, and raw config never appears on either
+stream. This checks the host renderer only: v139 original package Android
+owner/permissions, UI wiring, and process lifecycle are not tested.
+
 ## PR #80 verification on demand
 
 Use `[skip ci]` on routine development commits to suppress the repository's
