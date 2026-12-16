@@ -1,0 +1,12 @@
+diff --git a/.github/workflows/dsh-original-sign-verify.yml b/.github/workflows/dsh-original-sign-verify.yml
+index 3764ebfca880103882bb448877c51c87c16c45d2..fe2ab05044e0575e01699ceae1e4efbae6bf87ac 100644
+--- a/.github/workflows/dsh-original-sign-verify.yml
++++ b/.github/workflows/dsh-original-sign-verify.yml
+@@ -29,6 +29,7 @@
+     timeout-minutes: 3
+     permissions:
+       contents: read
++      actions: read
+     steps:
+       - name: Require reviewed main and independent environment review rules
+         shell: bash
